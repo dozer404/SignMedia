@@ -1,3 +1,8 @@
+//! A demonstration of a zero-knowledge proof, unrelated to media.
+//!
+//! It proves that somebody knows a number whose square is a public number. It is NOT a
+//! proof about clips, hashes or Merkle trees, and no verification result uses it.
+
 use ark_bn254::{Bn254, Fr};
 use ark_ff::PrimeField;
 use ark_groth16::{Groth16, Proof, ProvingKey, VerifyingKey};
@@ -5,26 +10,23 @@ use ark_relations::r1cs::{ConstraintSynthesizer, ConstraintSystemRef, SynthesisE
 use ark_snark::SNARK;
 use ark_std::rand::{CryptoRng, RngCore};
 
-/// A simple circuit that proves knowledge of a preimage for a hash.
-/// In a real system, this would be a Merkle inclusion circuit.
-pub struct ClipInclusionCircuit<F: PrimeField> {
-    pub preimage: Option<F>,
-    pub hash: Option<F>,
+/// Proves knowledge of `root`, where `root * root = square` in the BN254 scalar field.
+pub struct FieldSquareCircuit<F: PrimeField> {
+    pub root: Option<F>,
+    pub square: Option<F>,
 }
 
-impl<F: PrimeField> ConstraintSynthesizer<F> for ClipInclusionCircuit<F> {
+impl<F: PrimeField> ConstraintSynthesizer<F> for FieldSquareCircuit<F> {
     fn generate_constraints(self, cs: ConstraintSystemRef<F>) -> Result<(), SynthesisError> {
-        let preimage_val =
-            cs.new_witness_variable(|| self.preimage.ok_or(SynthesisError::AssignmentMissing))?;
-        let hash_val =
-            cs.new_input_variable(|| self.hash.ok_or(SynthesisError::AssignmentMissing))?;
+        let root =
+            cs.new_witness_variable(|| self.root.ok_or(SynthesisError::AssignmentMissing))?;
+        let square =
+            cs.new_input_variable(|| self.square.ok_or(SynthesisError::AssignmentMissing))?;
 
-        // Simplified constraint: preimage * preimage = hash
-        // In a real system, this would be a MiMC or Poseidon hash constraint.
         cs.enforce_constraint(
-            ark_relations::r1cs::LinearCombination::from(preimage_val),
-            ark_relations::r1cs::LinearCombination::from(preimage_val),
-            ark_relations::r1cs::LinearCombination::from(hash_val),
+            ark_relations::r1cs::LinearCombination::from(root),
+            ark_relations::r1cs::LinearCombination::from(root),
+            ark_relations::r1cs::LinearCombination::from(square),
         )?;
 
         Ok(())
@@ -33,18 +35,18 @@ impl<F: PrimeField> ConstraintSynthesizer<F> for ClipInclusionCircuit<F> {
 
 pub fn generate_zk_proof<R: RngCore + CryptoRng>(
     rng: &mut R,
-    preimage: u128,
-    hash: u128,
+    root: u128,
+    square: u128,
 ) -> Result<(ProvingKey<Bn254>, Proof<Bn254>), SynthesisError> {
-    let circuit = ClipInclusionCircuit {
-        preimage: Some(Fr::from(preimage)),
-        hash: Some(Fr::from(hash)),
+    let circuit = FieldSquareCircuit {
+        root: Some(Fr::from(root)),
+        square: Some(Fr::from(square)),
     };
 
     let (pk, _vk) = Groth16::<Bn254>::circuit_specific_setup(
-        ClipInclusionCircuit {
-            preimage: None,
-            hash: None,
+        FieldSquareCircuit {
+            root: None,
+            square: None,
         },
         rng,
     )?;
@@ -56,8 +58,8 @@ pub fn generate_zk_proof<R: RngCore + CryptoRng>(
 pub fn verify_zk_proof(
     vk: &VerifyingKey<Bn254>,
     proof: &Proof<Bn254>,
-    hash: u128,
+    square: u128,
 ) -> Result<bool, SynthesisError> {
-    let public_input = vec![Fr::from(hash)];
+    let public_input = vec![Fr::from(square)];
     Groth16::<Bn254>::verify(vk, &public_input, proof)
 }
