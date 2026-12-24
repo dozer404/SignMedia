@@ -4,12 +4,38 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use crate::crypto::hash_data;
 
-pub const ARCHIVAL_FORMAT_VERSION: &str = "smed-archive-v1";
-pub const MAX_PACKAGE_SIZE_BYTES: u64 = 100 * 1024 * 1024; // 100 MB
+/// v2 stores objects as base64 strings. v1 stored them as JSON number arrays, which
+/// took over three times the space; it is still readable.
+pub const ARCHIVAL_FORMAT_VERSION: &str = "smed-archive-v2";
+const ARCHIVAL_FORMAT_VERSION_V1: &str = "smed-archive-v1";
+// Room for two objects of the maximum size after base64 encoding.
+pub const MAX_PACKAGE_SIZE_BYTES: u64 = 140 * 1024 * 1024; // 140 MB
 pub const MAX_OBJECT_SIZE_BYTES: usize = 50 * 1024 * 1024;  // 50 MB
 
 fn default_version() -> String {
-    ARCHIVAL_FORMAT_VERSION.to_string()
+    ARCHIVAL_FORMAT_VERSION_V1.to_string()
+}
+
+mod object_bytes {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Object {
+            Base64(String),
+            Numbers(Vec<u8>),
+        }
+        match Object::deserialize(deserializer)? {
+            Object::Base64(text) => STANDARD.decode(text).map_err(D::Error::custom),
+            Object::Numbers(bytes) => Ok(bytes),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,7 +52,9 @@ pub struct ArchivalInventory {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchivalPackage {
     pub inventory: ArchivalInventory,
+    #[serde(with = "object_bytes")]
     pub playable_media_bytes: Vec<u8>,
+    #[serde(with = "object_bytes")]
     pub manifest_store_bytes: Vec<u8>,
 }
 
@@ -113,7 +141,9 @@ impl ArchivalPackage {
     }
 
     pub fn verify_inventory(&self) -> Result<()> {
-        if self.inventory.format_version != ARCHIVAL_FORMAT_VERSION {
+        if ![ARCHIVAL_FORMAT_VERSION, ARCHIVAL_FORMAT_VERSION_V1]
+            .contains(&self.inventory.format_version.as_str())
+        {
             return Err(anyhow!("Unsupported archival format version: {}", self.inventory.format_version));
         }
 

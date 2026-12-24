@@ -21,3 +21,8 @@ If a level contains an odd number of nodes:
 1. **Hash Length Verification**: All proof hashes MUST decode to exactly 32 bytes; malformed hex inputs immediately fail proof verification without silent zero-padding.
 2. **Path Depth Bounding**: Proof paths exceeding 64 levels MUST be rejected.
 3. **Strict Range Checks**: Chunk index MUST be less than leaf count.
+4. **Shape Checks**: Step directions and count MUST match the chunk index and leaf count. A promoted level has no step and applies the `0x03` rule.
+5. **Leaf Recomputation**: The leaf hash MUST be recomputed from the chunk bytes, track ID and chunk index.
+
+## 4. Status
+The v2 tree is implemented and tested in the library. `.smed` files still use the v1 tree from `SPEC.md`, which verifiers harden with the same length and shape checks.

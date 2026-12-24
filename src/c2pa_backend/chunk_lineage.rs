@@ -31,7 +31,11 @@ pub fn verify_chunk_lineage_assertion(
         return Ok(false);
     }
 
-    if assertion.start_chunk_index < assertion.end_chunk_index && assertion.proofs.is_empty() {
+    // Every chunk in the claimed range needs its own proof, in order.
+    let range = assertion.start_chunk_index..assertion.end_chunk_index;
+    if assertion.proofs.len() as u64 != range.end - range.start
+        || !range.eq(assertion.proofs.iter().map(|proof| proof.chunk_index))
+    {
         return Ok(false);
     }
 
@@ -41,9 +45,6 @@ pub fn verify_chunk_lineage_assertion(
         .map_err(|_| anyhow!("Invalid Merkle root length"))?;
 
     for proof in &assertion.proofs {
-        if proof.chunk_index < assertion.start_chunk_index || proof.chunk_index >= assertion.end_chunk_index {
-            return Ok(false);
-        }
         if !verify_proof(root, proof) {
             return Ok(false);
         }

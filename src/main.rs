@@ -2,18 +2,22 @@ use anyhow::{anyhow, Context, Result};
 use base64::{engine::general_purpose, Engine as _};
 use chrono::Utc;
 use clap::{Parser, Subcommand};
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use signmedia::codec;
 use signmedia::container::{ChunkTableEntry, SmedReader, SmedWriter, TrackTableEntry};
 use signmedia::crypto::{self, MerkleTree};
 use signmedia::models::{
     ManifestContent, OriginalWorkDescriptor, SignedManifest, TrackChunkIndexEntry, TrackMetadata,
 };
+use signmedia::provenance::{
+    ancestor_chain, hash_manifest_content, resolve_layout, verify_container,
+    verify_extracted_streams, verify_manifest, TrackLayout,
+};
 use signmedia::timecode;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -34,6 +38,9 @@ enum Commands {
         /// Path to save the public key (hex-encoded)
         #[arg(short = 'p', long = "public")]
         public: Option<PathBuf>,
+        /// Replace the private key file if it already exists
+        #[arg(long)]
+        force: bool,
     },
     /// Sign one or more media files and create a .smed container
     Sign {
@@ -73,7 +80,7 @@ enum Commands {
         /// Output .smed file
         #[arg(short, long)]
         output: PathBuf,
-        /// Start chunk index
+        /// Start chunk index (use --start-time for seconds)
         #[arg(long)]
         start: Option<u64>,
         /// End chunk index (exclusive)
@@ -97,6 +104,9 @@ enum Commands {
         /// Output container file (.mp4 or .mkv)
         #[arg(short, long)]
         output: PathBuf,
+        /// Extract even if verification fails. The output carries no SignMedia metadata.
+        #[arg(long)]
+        allow_unverified: bool,
     },
     /// Show information and verify cryptographic integrity of a .smed file
     #[command(name = "verify-smed", alias = "VERIFY-SMED")]
@@ -105,7 +115,7 @@ enum Commands {
         #[arg(short, long)]
         input: PathBuf,
     },
-    /// Verify embedded SignMedia metadata in an extracted container
+    /// Verify that an extracted media file is the signed content it claims to be
     VerifyMetadata {
         /// Input media file (.mp4 or .mkv)
         #[arg(short, long)]
@@ -181,12 +191,12 @@ fn main() -> Result<()> {
         Commands::GenKey {
             private,
             public,
+            force,
         } => {
             let signing_key = crypto::generate_keypair();
             let pub_key_hex = hex::encode(signing_key.verifying_key().to_bytes());
 
-            fs::write(&private, signing_key.to_bytes())
-                .with_context(|| format!("Failed to write private key to {:?}", private))?;
+            write_private_key(&private, &signing_key, force)?;
             println!("Private key saved to {:?}", private);
 
             if let Some(pub_path) = public {
@@ -239,8 +249,12 @@ fn main() -> Result<()> {
                 track,
             )?;
         }
-        Commands::Extract { input, output } => {
-            extract_command(input, output)?;
+        Commands::Extract {
+            input,
+            output,
+            allow_unverified,
+        } => {
+            extract_command(input, output, allow_unverified)?;
         }
         Commands::VerifySmed { input } => {
             verify_smed_command(input)?;
@@ -269,6 +283,10 @@ fn main() -> Result<()> {
         Commands::C2paVerify { input } => {
             let json_report = signmedia::c2pa_backend::c2pa_verify_file(&input)?;
             println!("{}", json_report);
+            eprintln!(
+                "Note: the signature and content binding are valid, but the signer's certificate \
+                 was not checked against a trust list."
+            );
         }
         Commands::Inspect { input } => {
             let summary = signmedia::c2pa_backend::inspect_file(&input)?;
@@ -301,124 +319,75 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn hash_manifest_content(content: &ManifestContent) -> Result<crypto::Hash> {
-    let json = serde_json::to_vec(content)?;
-    Ok(crypto::hash_data(&json))
-}
-
-fn verify_manifest_signatures(manifest: &SignedManifest, content_name: &str) -> Result<()> {
-    let content_hash = hash_manifest_content(&manifest.content)?;
-    let mut ttp_verified = false;
-    let ttp_pubkey = crypto::get_ttp_public_key();
-    for sig_entry in &manifest.signatures {
-        if sig_entry.public_key == ttp_pubkey {
-            ttp_verified = true;
-        }
-        let pubkey_bytes = hex::decode(&sig_entry.public_key).context("Invalid public key hex")?;
-        let verifying_key = VerifyingKey::from_bytes(
-            &pubkey_bytes
-                .try_into()
-                .map_err(|_| anyhow!("Invalid public key size"))?,
-        )
-        .context("Failed to create verifying key")?;
-
-        let sig_bytes = hex::decode(&sig_entry.signature).context("Invalid signature hex")?;
-        let signature = Signature::from_bytes(
-            &sig_bytes
-                .try_into()
-                .map_err(|_| anyhow!("Invalid signature size"))?,
-        );
-
-        if !crypto::verify_signature(&content_hash, &signature, &verifying_key) {
+/// Writes a private key readable only by its owner, never replacing one silently.
+fn write_private_key(path: &Path, key: &SigningKey, force: bool) -> Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    if force {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(anyhow!(
-                "Signature verification failed for key {}",
-                sig_entry.public_key
+                "{:?} already exists. Replacing a private key cannot be undone; \
+                 choose another path or pass --force.",
+                path
             ));
         }
-        println!(
-            "Signature verified for {} (Key: {})",
-            content_name, sig_entry.public_key
-        );
+        Err(error) => {
+            return Err(error).with_context(|| format!("Failed to write private key to {:?}", path))
+        }
+    };
+    #[cfg(unix)]
+    {
+        // The mode above only applies to new files.
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-
-    if !ttp_verified {
-        return Err(anyhow!(
-            "Missing Trusted Third Party (TTP) signature for {}!",
-            content_name
-        ));
-    }
-    println!(
-        "Trusted Third Party (TTP) oversight verified for {}.",
-        content_name
-    );
-
-    Ok(())
+    file.write_all(&key.to_bytes())
+        .with_context(|| format!("Failed to write private key to {:?}", path))
 }
 
-fn verify_original_signature(owd: &OriginalWorkDescriptor, signature_hex: &str) -> Result<()> {
-    let content = ManifestContent::Original(owd.clone());
-    let original_owd_hash = hash_manifest_content(&content)?;
-    let orig_pubkey_bytes = hex::decode(&owd.authors[0].author_id)?;
-    let orig_verifying_key = VerifyingKey::from_bytes(
-        &orig_pubkey_bytes
-            .try_into()
-            .map_err(|_| anyhow!("Invalid original public key size"))?,
-    )
-    .context("Failed to create original verifying key")?;
-    let orig_sig_bytes = hex::decode(signature_hex)?;
-    let orig_signature = Signature::from_bytes(
-        &orig_sig_bytes
-            .try_into()
-            .map_err(|_| anyhow!("Invalid original signature size"))?,
-    );
-
-    if !crypto::verify_signature(&original_owd_hash, &orig_signature, &orig_verifying_key) {
-        return Err(anyhow!("Original author signature verification failed"));
-    }
-    Ok(())
+fn read_signing_key(path: &Path) -> Result<SigningKey> {
+    let bytes =
+        fs::read(path).with_context(|| format!("Failed to read private key file {:?}", path))?;
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow!("Invalid key size in {:?} (expected 32 bytes)", path))?;
+    Ok(SigningKey::from_bytes(&bytes))
 }
 
-fn build_sequential_entries(
-    total_chunks: u64,
-    chunk_size: u64,
-    data_size: u64,
-) -> Vec<TrackChunkIndexEntry> {
-    (0..total_chunks)
-        .map(|i| {
-            let offset = i * chunk_size;
-            let size = if offset + chunk_size > data_size {
-                data_size.saturating_sub(offset)
-            } else {
-                chunk_size
-            };
-            TrackChunkIndexEntry {
-                chunk_index: i,
-                pts: None,
-                offset,
-                size,
-            }
-        })
-        .collect()
-}
-
-fn resolve_track_entries<R: Read + Seek>(
-    reader: &SmedReader<R>,
-    track: &TrackMetadata,
-    file_len: u64,
-) -> Vec<TrackChunkIndexEntry> {
-    if let Some(entries) = reader.chunk_index_for_track(track.track_id) {
-        if !entries.is_empty() {
-            return entries.clone();
+/// Stops an output path from overwriting the file it is made from.
+fn ensure_not_input(input: &Path, output: &Path) -> Result<()> {
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(input), fs::canonicalize(output)) {
+        if a == b {
+            return Err(anyhow!("The output {:?} would overwrite the input", output));
         }
     }
-    if !track.chunk_index.is_empty() {
-        return track.chunk_index.clone();
-    }
-    let data_size = file_len - reader.data_start();
-    build_sequential_entries(track.total_chunks, track.chunk_size, data_size)
+    Ok(())
 }
 
-fn open_smed_reader(input: &PathBuf) -> Result<SmedReader<fs::File>> {
+/// Reopens a file that was just written and verifies it, so a file that would
+/// fail verification is never reported as a success.
+fn check_written_file(output: &Path) -> Result<()> {
+    let result = open_smed_reader(output)
+        .and_then(|mut reader| verify_container(&mut reader, Some(&crypto::get_ttp_public_key())));
+    if let Err(error) = result {
+        let _ = fs::remove_file(output);
+        return Err(error.context("The file that was written does not verify, so it was removed"));
+    }
+    Ok(())
+}
+
+fn open_smed_reader(input: &Path) -> Result<SmedReader<fs::File>> {
     let file = fs::File::open(input).with_context(|| format!("Failed to open file {:?}", input))?;
     SmedReader::new(file).map_err(|e| {
         if e.to_string().contains("Invalid magic") {
@@ -434,25 +403,23 @@ fn open_smed_reader(input: &PathBuf) -> Result<SmedReader<fs::File>> {
 
 fn find_idr_start<R: Read + Seek>(
     reader: &mut SmedReader<R>,
+    codec: &str,
     entries: &[TrackChunkIndexEntry],
     start: u64,
 ) -> Result<u64> {
-    if entries.is_empty() {
-        return Err(anyhow!("No chunk entries available for keyframe search"));
-    }
-    let start_index = start.min(entries.len().saturating_sub(1) as u64);
-    for idx in (0..=start_index).rev() {
-        let entry = entries.get(idx as usize).context("Missing chunk entry")?;
+    // Clips keep the original's chunk numbers, so look positions up by number.
+    let position = entries
+        .iter()
+        .position(|entry| entry.chunk_index == start)
+        .context("Clip start is not in this track")?;
+    for entry in entries[..=position].iter().rev() {
         let data = reader.read_variable_chunk(entry.offset, entry.size)?;
-        if let Some(info) = codec::parse_annexb_nals(&data) {
-            if info.nals.iter().any(|nal| nal.is_idr) {
-                return Ok(idx);
-            }
+        if codec::starts_with_keyframe(&data, codec) {
+            return Ok(entry.chunk_index);
         }
     }
-    Err(anyhow!(
-        "Unable to locate a keyframe chunk before the requested clip start"
-    ))
+    // Nothing earlier to fall back on: start at the beginning.
+    Ok(entries[0].chunk_index)
 }
 
 fn sign_command(
@@ -464,11 +431,19 @@ fn sign_command(
     author_role: String,
     max_chunk_size: u64,
 ) -> Result<()> {
-    let key_bytes = fs::read(key_path).context("Failed to read key file")?;
-    let key_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| anyhow!("Invalid key size"))?;
-    let signing_key = SigningKey::from_bytes(&key_array);
+    // Check everything that can fail cheaply before processing the media.
+    for input in &inputs {
+        ensure_not_input(input, &output)?;
+    }
+    let signing_key = read_signing_key(&key_path)?;
+    let ttp_signer = crypto::get_ttp_signing_key()?;
+    let normalized_role = author_role.to_ascii_lowercase();
+    if normalized_role != "original" && normalized_role != "derivative" {
+        return Err(anyhow!(
+            "Invalid author role: {} (expected \"original\" or \"derivative\")",
+            author_role
+        ));
+    }
 
     let mut all_chunks = Vec::new();
     let mut track_metadata = Vec::new();
@@ -552,20 +527,12 @@ fn sign_command(
         }
     }
 
-    let normalized_role = author_role.to_ascii_lowercase();
-    if normalized_role != "original" && normalized_role != "derivative" {
-        return Err(anyhow!(
-            "Invalid author role: {} (expected \"original\" or \"derivative\")",
-            author_role
-        ));
-    }
-
     let authors = vec![signmedia::models::AuthorMetadata {
         author_id: hex::encode(signing_key.verifying_key().to_bytes()),
         name: author_name,
         role: normalized_role,
     }];
-    let author_display_name = authors.get(0).map(|author| author.name.clone());
+    let author_display_name = authors.first().map(|author| author.name.clone());
 
     let authorship_fingerprint = Some(crypto::compute_authorship_fingerprint(&authors));
 
@@ -583,8 +550,6 @@ fn sign_command(
 
     let author_signature = crypto::sign(&content_hash, &signing_key);
 
-    // Attempt to get the TTP signer from environment
-    let ttp_signer = crypto::get_ttp_signing_key()?;
     let ttp_signature = crypto::sign_with_ttp(&content_hash, &ttp_signer);
 
     let manifest = SignedManifest {
@@ -606,86 +571,41 @@ fn sign_command(
     let out_file = fs::File::create(&output).context("Failed to create output file")?;
     let mut writer = SmedWriter::new(out_file);
     writer.write_all(&manifest, &track_table, &chunk_table, &all_chunks)?;
+    drop(writer);
+    check_written_file(&output)?;
 
     println!("Successfully signed and saved to {:?}", output);
     Ok(())
 }
 
-fn verify_smed_integrity<R: Read + Seek>(reader: &mut SmedReader<R>, file_len: u64) -> Result<()> {
-    let manifest = reader.manifest.clone();
-
-    let content_name = match &manifest.content {
-        ManifestContent::Original(_) => "Original Work",
-        ManifestContent::Derivative(_) => "Derivative Work",
-    };
-
-    verify_manifest_signatures(&manifest, content_name)?;
-
+fn print_verified_work(manifest: &SignedManifest, layouts: &[TrackLayout]) -> Result<()> {
+    for sig_entry in &manifest.signatures {
+        println!("Signature verified (Key: {})", sig_entry.public_key);
+    }
+    println!("Trusted Third Party (TTP) oversight verified.");
     match &manifest.content {
         ManifestContent::Original(owd) => {
-            println!("Authors:");
             for author in &owd.authors {
                 println!(
-                    " - {} ({}, Key: {})",
+                    "Author signature verified: {} ({}, Key: {})",
                     author.name, author.role, author.author_id
-                );
-            }
-            if let Some(fp) = &owd.authorship_fingerprint {
-                println!("Authorship Fingerprint: {}", fp);
-            }
-
-            // Fingerprint check
-            if let Some(expected_fingerprint) = &owd.authorship_fingerprint {
-                let actual_fingerprint = crypto::compute_authorship_fingerprint(&owd.authors);
-                if expected_fingerprint != &actual_fingerprint {
-                    return Err(anyhow!("CRITICAL: Authorship metadata mismatch with fingerprint! Evidence of tampering."));
-                }
-                println!("Authorship fingerprint verified.");
-            } else {
-                println!("Warning: No authorship fingerprint found in metadata.");
-            }
-
-            for track in &owd.tracks {
-                println!("Verifying integrity for track {}...", track.track_id);
-                if let Some(p_hash) = &track.perceptual_hash {
-                    println!("Track Perceptual Hash (Watermark): {}", p_hash);
-                }
-                let mut chunk_hashes = Vec::new();
-                // Prefer container chunk index for fast seeking; fall back to manifest or sequential.
-                let mut entries = resolve_track_entries(&reader, track, file_len);
-                entries.sort_by_key(|entry| entry.chunk_index);
-                for entry in entries {
-                    let chunk = reader.read_variable_chunk(entry.offset, entry.size)?;
-                    chunk_hashes.push(crypto::hash_data(&chunk));
-                }
-                let tree = MerkleTree::new(chunk_hashes);
-                if hex::encode(tree.root()) != track.merkle_root {
-                    return Err(anyhow!("Merkle root mismatch for track {}", track.track_id));
-                }
-                println!(
-                    "Track {} ({} chunks) integrity verified.",
-                    track.track_id, track.total_chunks
                 );
             }
         }
         ManifestContent::Derivative(dwd) => {
-            // Fingerprint check
-            if let Some(expected_fingerprint) = &dwd.authorship_fingerprint {
-                let actual_fingerprint = crypto::compute_derivative_fingerprint(&dwd.clipper_id);
-                if expected_fingerprint != &actual_fingerprint {
-                    return Err(anyhow!("CRITICAL: Derivative authorship metadata mismatch with fingerprint! Evidence of tampering."));
-                }
-                println!("Derivative authorship fingerprint verified.");
-            } else {
-                println!("Warning: No derivative authorship fingerprint found in metadata.");
+            println!("Clipper signature verified (Key: {})", dwd.clipper_id);
+            for author in &dwd.original_owd.authors {
+                println!(
+                    "Original author signature verified: {} ({}, Key: {})",
+                    author.name, author.role, author.author_id
+                );
             }
-
             println!("\n[PROVENANCE CHAIN]");
             println!("  (Original: {})", dwd.original_owd.title);
-            for (i, ancestor) in dwd.ancestry.iter().enumerate() {
+            for (i, ancestor) in ancestor_chain(dwd)?.into_iter().enumerate() {
                 let id = match &ancestor.content {
-                    ManifestContent::Original(o) => o.work_id.to_string(),
-                    ManifestContent::Derivative(d) => d.derivative_id.to_string(),
+                    ManifestContent::Original(o) => o.work_id,
+                    ManifestContent::Derivative(d) => d.derivative_id,
                 };
                 println!("     │");
                 println!("     ▼");
@@ -694,138 +614,15 @@ fn verify_smed_integrity<R: Read + Seek>(reader: &mut SmedReader<R>, file_len: u
             println!("     │");
             println!("     ▼");
             println!("  (Current: {})\n", dwd.derivative_id);
-
-            println!("Verifying provenance chain...");
-            println!("Original Authors:");
-            for author in &dwd.original_owd.authors {
-                println!(
-                    " - {} ({}, Key: {})",
-                    author.name, author.role, author.author_id
-                );
-            }
-            // 1. Verify original author signature
-            verify_original_signature(&dwd.original_owd, &dwd.original_signature)?;
-            println!(
-                "Original author signature verified for: {}",
-                dwd.original_owd.title
-            );
-
-            // 2. Verify ancestry chain signatures and consistency
-            if !dwd.ancestry.is_empty() {
-                println!(
-                    "Verifying ancestry chain ({} entries)...",
-                    dwd.ancestry.len()
-                );
-            }
-            for (index, ancestor_manifest) in dwd.ancestry.iter().enumerate() {
-                let ancestor_label = format!("Ancestor Manifest {}", index + 1);
-                verify_manifest_signatures(ancestor_manifest, &ancestor_label)?;
-                match &ancestor_manifest.content {
-                    ManifestContent::Original(ancestor_owd) => {
-                        if ancestor_owd.work_id != dwd.original_owd.work_id {
-                            return Err(anyhow!("Ancestry original work ID mismatch"));
-                        }
-                    }
-                    ManifestContent::Derivative(ancestor_dwd) => {
-                        if ancestor_dwd.original_owd.work_id != dwd.original_owd.work_id {
-                            return Err(anyhow!("Ancestry derivative work ID mismatch"));
-                        }
-                        verify_original_signature(
-                            &ancestor_dwd.original_owd,
-                            &ancestor_dwd.original_signature,
-                        )?;
-                    }
-                }
-            }
-
-            // 3. Verify clip integrity and Merkle proofs
-            println!("\nVerifying clip integrity and Merkle proofs against original root...");
-
-            let mut current_offset = 0;
-            let mut consumed_bytes = 0u64;
-            for mapping in &dwd.clip_mappings {
-                let original_track = dwd
-                    .original_owd
-                    .tracks
-                    .iter()
-                    .find(|t| t.track_id == mapping.track_id)
-                    .context(format!(
-                        "Original track {} not found for mapping",
-                        mapping.track_id
-                    ))?;
-
-                let original_root: crypto::Hash = hex::decode(&original_track.merkle_root)?
-                    .try_into()
-                    .map_err(|_| anyhow!("Invalid original root"))?;
-
-                let chunk_lookup = reader
-                    .chunk_index_for_track(mapping.track_id)
-                    .map(|entries| {
-                        let mut lookup = std::collections::HashMap::new();
-                        for entry in entries {
-                            lookup.insert(entry.chunk_index, entry.clone());
-                        }
-                        lookup
-                    });
-                println!(
-                    "Verifying clip mapping for track {} (chunks {} to {})...",
-                    mapping.track_id, mapping.start_chunk_index, mapping.end_chunk_index
-                );
-
-                for proof in &mapping.proofs {
-                    let chunk_size = if let Some(lookup) = &chunk_lookup {
-                        let entry = lookup
-                            .get(&proof.chunk_index)
-                            .context("Missing chunk index entry for proof")?;
-                        let chunk = reader.read_variable_chunk(entry.offset, entry.size)?;
-                        let size = entry.size;
-                        let actual_hash = crypto::hash_data(&chunk);
-                        if hex::encode(actual_hash) != proof.hash {
-                            return Err(anyhow!(
-                                "Integrity mismatch for chunk {}",
-                                proof.chunk_index
-                            ));
-                        }
-
-                        if !crypto::verify_proof(original_root, proof) {
-                            return Err(anyhow!(
-                                "Merkle proof verification failed for chunk {}",
-                                proof.chunk_index
-                            ));
-                        }
-                        current_offset += size;
-                        consumed_bytes += size;
-                        continue;
-                    } else {
-                        proof.chunk_size
-                    };
-
-                    let chunk = reader.read_variable_chunk(current_offset, chunk_size)?;
-                    let actual_hash = crypto::hash_data(&chunk);
-                    if hex::encode(actual_hash) != proof.hash {
-                        return Err(anyhow!(
-                            "Integrity mismatch for chunk {}",
-                            proof.chunk_index
-                        ));
-                    }
-
-                    if !crypto::verify_proof(original_root, proof) {
-                        return Err(anyhow!(
-                            "Merkle proof verification failed for chunk {}",
-                            proof.chunk_index
-                        ));
-                    }
-                    current_offset += chunk_size;
-                    consumed_bytes += chunk_size;
-                }
-            }
-            if reader.data_start() + consumed_bytes != file_len {
-                return Err(anyhow!("Extra data found at the end of the file"));
-            }
-            println!("Derivative provenance and integrity verified successfully.");
         }
     }
-
+    for layout in layouts {
+        println!(
+            "Track {} ({} chunks) integrity verified.",
+            layout.track.track_id,
+            layout.entries.len()
+        );
+    }
     Ok(())
 }
 
@@ -883,7 +680,7 @@ fn print_smed_info<R: Read + Seek>(reader: &SmedReader<R>, input: &PathBuf) -> R
             if let Some(fp) = &dwd.authorship_fingerprint {
                 println!("  Derivative Fingerprint: {}", fp);
             }
-            println!("Ancestry: {} levels", dwd.ancestry.len());
+            println!("Ancestry: {} levels", ancestor_chain(dwd)?.len());
             println!("Clip Mappings: {}", dwd.clip_mappings.len());
             for mapping in &dwd.clip_mappings {
                 let label = track_map
@@ -912,29 +709,30 @@ fn print_smed_info<R: Read + Seek>(reader: &SmedReader<R>, input: &PathBuf) -> R
         }
     }
 
-    let mut author_key_names: HashMap<String, String> = HashMap::new();
+    let mut key_labels: HashMap<String, String> = HashMap::new();
     match &manifest.content {
         ManifestContent::Original(owd) => {
             for author in &owd.authors {
-                author_key_names.insert(author.author_id.clone(), author.name.clone());
+                key_labels.insert(
+                    author.author_id.clone(),
+                    format!("Author Key ({})", author.name),
+                );
             }
         }
         ManifestContent::Derivative(dwd) => {
-            let clipper_name = manifest
+            // Unlike author names, this one sits outside the signed content.
+            let name = manifest
                 .signatures
                 .iter()
                 .find(|sig| sig.public_key == dwd.clipper_id)
-                .and_then(|sig| sig.display_name.clone())
-                .and_then(|name| {
-                    let trimmed = name.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed.to_string())
-                    }
-                });
-            let label = clipper_name.unwrap_or_else(|| "Clipper".to_string());
-            author_key_names.insert(dwd.clipper_id.clone(), label);
+                .and_then(|sig| sig.display_name.as_deref())
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            let label = match name {
+                Some(name) => format!("Clipper Key ({}, unsigned name)", name),
+                None => "Clipper Key".to_string(),
+            };
+            key_labels.insert(dwd.clipper_id.clone(), label);
         }
     }
 
@@ -951,16 +749,11 @@ fn print_smed_info<R: Read + Seek>(reader: &SmedReader<R>, input: &PathBuf) -> R
             } else {
                 format!("TTP Key ({})", ttp_name)
             }
-        } else if let Some(name) = author_key_names.get(&sig.public_key) {
-            if name.is_empty() {
-                "Author Key".to_string()
-            } else {
-                format!("Author Key ({})", name)
-            }
-        } else if let Some(name) = &sig.display_name {
-            format!("Author Key ({})", name)
         } else {
-            "Author Key".to_string()
+            key_labels
+                .get(&sig.public_key)
+                .cloned()
+                .unwrap_or_else(|| "Other Key".to_string())
         };
         println!("  - {}: {}", label, sig.public_key);
     }
@@ -1021,79 +814,71 @@ fn verify_metadata_command(input: PathBuf) -> Result<()> {
         .decode(manifest_b64.as_bytes())
         .context("Failed to decode smed.manifest_b64")?;
 
-    let manifest_hash = hex::encode(crypto::hash_data(&manifest_bytes));
     let parsed_manifest: SignedManifest =
         serde_json::from_slice(&manifest_bytes).context("Failed to parse SignedManifest JSON")?;
-    let content_hash = hex::encode(hash_manifest_content(&parsed_manifest.content)?);
+    // 1. The manifest must be signed by the people it names. Everything else in the
+    //    file could have been written by anyone.
+    verify_manifest(&parsed_manifest, Some(&crypto::get_ttp_public_key()))
+        .context("The embedded manifest is not valid")?;
 
+    // 2. The readable tags must agree with the signed manifest.
     let mut mismatches = Vec::new();
-
-    if let Some(expected) = normalized.get("smed.manifest_hash") {
-        if expected.to_ascii_lowercase() != manifest_hash {
-            mismatches.push(format!(
-                "smed.manifest_hash mismatch (expected {}, got {})",
-                expected, manifest_hash
-            ));
+    for (key, expected) in build_extract_metadata(&parsed_manifest)? {
+        // The TTP name depends on local configuration.
+        if key == "smed.ttp_name" {
+            continue;
         }
-    } else {
-        mismatches.push("Missing smed.manifest_hash tag".to_string());
+        let is_hash = matches!(key.as_str(), "smed.manifest_hash" | "smed.content_hash");
+        match normalized.get(&key) {
+            Some(actual) if actual.trim() == expected.trim() => {}
+            Some(actual) if is_hash && actual.eq_ignore_ascii_case(&expected) => {}
+            Some(_) => mismatches.push(format!("{} does not match the signed manifest", key)),
+            None => mismatches.push(format!("{} is missing", key)),
+        }
     }
-
-    if let Some(expected) = normalized.get("smed.content_hash") {
-        if expected.to_ascii_lowercase() != content_hash {
-            mismatches.push(format!(
-                "smed.content_hash mismatch (expected {}, got {})",
-                expected, content_hash
-            ));
-        }
-    } else {
-        mismatches.push("Missing smed.content_hash tag".to_string());
-    }
-
-    let (expected_work_id, label) = match &parsed_manifest.content {
-        ManifestContent::Original(owd) => (owd.work_id.to_string(), "smed.work_id"),
-        ManifestContent::Derivative(dwd) => (
-            dwd.original_owd.work_id.to_string(),
-            "smed.original_work_id",
-        ),
-    };
-    if let Some(tag_value) = normalized.get(label) {
-        if tag_value != &expected_work_id {
-            mismatches.push(format!(
-                "{} mismatch (expected {}, got {})",
-                label, tag_value, expected_work_id
-            ));
-        }
-    } else if let Some(tag_value) = normalized.get("smed.work_id") {
-        if tag_value != &expected_work_id {
-            mismatches.push(format!(
-                "smed.work_id mismatch (expected {}, got {})",
-                tag_value, expected_work_id
-            ));
-        }
-    } else if let Some(tag_value) = normalized.get("smed.original_work_id") {
-        if tag_value != &expected_work_id {
-            mismatches.push(format!(
-                "smed.original_work_id mismatch (expected {}, got {})",
-                tag_value, expected_work_id
-            ));
-        }
-    } else {
-        mismatches.push("Missing work id tag (smed.work_id or smed.original_work_id)".to_string());
-    }
-
-    if mismatches.is_empty() {
-        println!("Metadata verification OK");
-        println!("Manifest hash: {}", manifest_hash);
-        println!("Content hash: {}", content_hash);
-        println!("Work ID: {}", expected_work_id);
-        Ok(())
-    } else {
-        Err(anyhow!(
+    if !mismatches.is_empty() {
+        return Err(anyhow!(
             "Metadata verification failed: {}",
             mismatches.join("; ")
-        ))
+        ));
     }
+
+    // 3. The audio and video must be what was signed. Tags alone can be copied onto
+    //    any other file.
+    verify_extracted_media(&parsed_manifest, &input).context(
+        "The metadata is validly signed, but the audio/video in this file could not be matched to \
+         it. The media was changed, re-encoded or re-muxed since signing, or the metadata was \
+         copied from another file. Treat this file as unverified and check the .smed file instead",
+    )?;
+
+    println!("Signatures verified.");
+    println!("Audio/video content matches the signed work.");
+    println!("Metadata verification OK");
+    println!(
+        "Content hash: {}",
+        hex::encode(hash_manifest_content(&parsed_manifest.content)?)
+    );
+    match &parsed_manifest.content {
+        ManifestContent::Original(owd) => {
+            println!("Work ID: {}", owd.work_id);
+            println!("Title: {}", owd.title);
+        }
+        ManifestContent::Derivative(dwd) => {
+            println!("Clip ID: {}", dwd.derivative_id);
+            println!("Original Work ID: {}", dwd.original_owd.work_id);
+            println!("Original Title: {}", dwd.original_owd.title);
+        }
+    }
+    Ok(())
+}
+
+fn verify_extracted_media(manifest: &SignedManifest, path: &Path) -> Result<()> {
+    let demuxed = codec::demux_extracted_file(path)?;
+    if !demuxed.unsupported.is_empty() || !demuxed.skipped.is_empty() {
+        let extra = [demuxed.unsupported, demuxed.skipped].concat();
+        return Err(anyhow!("The file has unsigned streams: {}", extra.join(", ")));
+    }
+    verify_extracted_streams(manifest, &demuxed.streams)
 }
 
 struct ExtractTrackOutput {
@@ -1102,6 +887,8 @@ struct ExtractTrackOutput {
     timebase_num: Option<u32>,
     timebase_den: Option<u32>,
     codec: String,
+    /// When the first chunk plays, in seconds from the start of the original.
+    start_time: f64,
 }
 
 fn ttp_display_name() -> String {
@@ -1206,7 +993,7 @@ fn build_extract_metadata(manifest: &SignedManifest) -> Result<Vec<(String, Stri
             metadata.push(("smed.created_at".to_string(), dwd.created_at.to_rfc3339()));
             metadata.push((
                 "smed.ancestry_count".to_string(),
-                dwd.ancestry.len().to_string(),
+                ancestor_chain(dwd)?.len().to_string(),
             ));
             metadata.push((
                 "smed.clip_mapping_count".to_string(),
@@ -1243,23 +1030,14 @@ fn build_extract_metadata(manifest: &SignedManifest) -> Result<Vec<(String, Stri
     Ok(metadata)
 }
 
-fn extract_raw_track_passthrough(
+fn write_chunks(
     reader: &mut SmedReader<fs::File>,
-    track: &TrackMetadata,
-    file_len: u64,
-    track_count: usize,
-    output: &PathBuf,
+    entries: &[TrackChunkIndexEntry],
+    writer: &mut impl Write,
 ) -> Result<()> {
-    let mut entries = resolve_chunk_entries(reader, track, file_len, track_count)?;
-    entries.sort_by_key(|entry| entry.offset);
-
-    let mut writer =
-        BufWriter::new(fs::File::create(output).context("Failed to create output file")?);
     for entry in entries {
-        let data = reader.read_variable_chunk(entry.offset, entry.size)?;
-        writer.write_all(&data)?;
+        writer.write_all(&reader.read_variable_chunk(entry.offset, entry.size)?)?;
     }
-    writer.flush()?;
     Ok(())
 }
 
@@ -1307,44 +1085,42 @@ fn track_type_label(track: &TrackMetadata) -> &'static str {
 }
 
 fn verify_smed_command(input: PathBuf) -> Result<()> {
-    let file_len = fs::metadata(&input)?.len();
     let mut reader = open_smed_reader(&input)?;
 
     print_smed_info(&reader, &input)?;
     println!("\n--- Cryptographic Verification ---");
-    verify_smed_integrity(&mut reader, file_len)?;
+    let layouts = verify_container(&mut reader, Some(&crypto::get_ttp_public_key()))?;
+    print_verified_work(&reader.manifest, &layouts)?;
+    println!("Verification OK");
 
     Ok(())
 }
 
-fn extract_command(input: PathBuf, output: PathBuf) -> Result<()> {
-    let file_len = fs::metadata(&input)?.len();
+fn extract_command(input: PathBuf, output: PathBuf, allow_unverified: bool) -> Result<()> {
+    ensure_not_input(&input, &output)?;
     let mut reader = open_smed_reader(&input)?;
 
-    let tracks = match &reader.manifest.content {
-        ManifestContent::Original(owd) => owd.tracks.clone(),
-        ManifestContent::Derivative(dwd) => dwd.original_owd.tracks.clone(),
-    };
-    let mut tracks_by_id = HashMap::new();
-    for track in tracks {
-        tracks_by_id.insert(track.track_id, track);
-    }
-
-    let mut track_ids: Vec<u32> = if !reader.track_table.is_empty() {
-        reader
-            .track_table
-            .iter()
-            .map(|entry| entry.track_id)
-            .collect()
-    } else if !reader.chunk_index.is_empty() {
-        reader.chunk_index.keys().copied().collect()
-    } else {
-        tracks_by_id.keys().copied().collect()
-    };
-    track_ids.sort_unstable();
-    track_ids.dedup();
-
-    if track_ids.is_empty() {
+    let (mut layouts, is_verified) =
+        match verify_container(&mut reader, Some(&crypto::get_ttp_public_key())) {
+            Ok(layouts) => (layouts, true),
+            Err(error) if allow_unverified => {
+                eprintln!(
+                    "Warning: this file failed verification: {:#}\n\
+                     The output will not carry any SignMedia metadata.",
+                    error
+                );
+                (resolve_layout(&reader)?, false)
+            }
+            Err(error) => {
+                return Err(error.context(
+                    "Refusing to extract a file that fails verification \
+                     (use --allow-unverified to extract it without metadata)",
+                ))
+            }
+        };
+    layouts.retain(|layout| !layout.entries.is_empty());
+    layouts.sort_by_key(|layout| layout.track.track_id);
+    if layouts.is_empty() {
         return Err(anyhow!("No tracks found in the .smed file"));
     }
 
@@ -1355,15 +1131,13 @@ fn extract_command(input: PathBuf, output: PathBuf) -> Result<()> {
         .unwrap_or_default();
     let is_mux_container = matches!(output_ext.as_str(), "mkv" | "mp4" | "webm");
     if !is_mux_container {
-        if track_ids.len() != 1 {
+        if layouts.len() != 1 {
             return Err(anyhow!(
                 "Unsupported output container: {:?} (expected .mp4, .mkv, or .webm)",
                 output
             ));
         }
-        let track = tracks_by_id
-            .get(&track_ids[0])
-            .context(format!("Missing track metadata for track {}", track_ids[0]))?;
+        let track = &layouts[0].track;
         if !track.codec.eq_ignore_ascii_case("raw") {
             return Err(anyhow!(
                 "Unsupported output container: {:?} (expected .mp4, .mkv, or .webm)",
@@ -1386,177 +1160,196 @@ fn extract_command(input: PathBuf, output: PathBuf) -> Result<()> {
         }
     }
 
-    let metadata = build_extract_metadata(&reader.manifest)?;
-
-    if track_ids.len() == 1 {
-        let track_id = track_ids[0];
-        let track = tracks_by_id
-            .get(&track_id)
-            .context(format!("Missing track metadata for track {}", track_id))?;
+    if let [layout] = layouts.as_slice() {
+        let track = &layout.track;
         if track.codec.eq_ignore_ascii_case("raw") {
             let Some(container_type) = track.container_type.as_deref() else {
                 return Err(anyhow!(
                     "Track {} is raw with an unknown container type; cannot extract without conversion",
-                    track_id
+                    track.track_id
                 ));
             };
             if !output_ext_matches_container(&output_ext, container_type) {
                 return Err(anyhow!(
                     "Track {} is a raw {} container; output extension .{} does not match",
-                    track_id,
+                    track.track_id,
                     container_type,
                     output_ext
                 ));
             }
-            extract_raw_track_passthrough(&mut reader, track, file_len, track_ids.len(), &output)?;
+            let mut writer =
+                BufWriter::new(fs::File::create(&output).context("Failed to create output file")?);
+            write_chunks(&mut reader, &layout.entries, &mut writer)?;
+            writer.flush()?;
             println!("Extracted container written to {:?}", output);
             return Ok(());
         }
     }
 
-    for track_id in &track_ids {
-        let track = tracks_by_id
-            .get(track_id)
-            .context(format!("Missing track metadata for track {}", track_id))?;
+    let temp_dir = tempfile::tempdir().context("Failed to create temp directory")?;
+    let mut track_outputs = Vec::new();
+    for TrackLayout { track, entries } in &layouts {
         if track.codec.eq_ignore_ascii_case("raw") {
             return Err(anyhow!(
                 "Track {} is raw and cannot be muxed; re-sign with demuxable inputs or extract a single matching container",
-                track_id
+                track.track_id
             ));
         }
-    }
+        let format = codec::codec_to_ffmpeg_format(&track.codec)
+            .ok_or_else(|| {
+                anyhow!("Unsupported codec {} for container extraction", track.codec)
+            })?
+            .to_string();
 
-    let temp_dir = std::env::temp_dir().join(format!("smed-extract-{}", Uuid::new_v4()));
-    fs::create_dir_all(&temp_dir).context("Failed to create temp directory")?;
-
-    let mut track_outputs = Vec::new();
-    for track_id in &track_ids {
-        let track = tracks_by_id
-            .get(track_id)
-            .context(format!("Missing track metadata for track {}", track_id))?;
-        let mut entries = resolve_chunk_entries(&reader, track, file_len, track_ids.len())?;
-        entries.sort_by_key(|entry| entry.offset);
-
-        let format = match codec::codec_to_ffmpeg_format(&track.codec) {
-            Some(format) => format.to_string(),
-            None => {
-                return Err(anyhow!(
-                    "Unsupported codec {} for container extraction",
-                    track.codec
-                ))
-            }
-        };
-
-        let track_path = temp_dir.join(format!("track-{}-{}.bin", track_id, track.codec));
+        let track_path = temp_dir.path().join(format!("track-{}.bin", track.track_id));
         let mut writer = BufWriter::new(
             fs::File::create(&track_path).context("Failed to create extracted track file")?,
         );
-        if matches!(track.codec.as_str(), "h264" | "h265" | "hevc") {
-            if let Some(extradata) = &track.codec_extradata {
-                let bytes = hex::decode(extradata).context("Failed to decode codec extradata")?;
-                if !bytes.is_empty() {
-                    let mut already_prefixed = false;
-                    if let Some(first_entry) = entries.first() {
-                        // Check if the first chunk already starts with this exact extradata
-                        let first_chunk_prefix = reader.read_variable_chunk(
-                            first_entry.offset,
-                            first_entry.size.min(bytes.len() as u64),
-                        )?;
-                        if first_chunk_prefix == bytes {
-                            already_prefixed = true;
-                        }
-                    }
-                    if !already_prefixed {
-                        writer.write_all(&bytes)?;
-                    }
-                }
+        if let Some(extradata) = &track.codec_extradata {
+            let setup = hex::decode(extradata).context("Failed to decode codec extradata")?;
+            let first = reader.read_variable_chunk(entries[0].offset, entries[0].size)?;
+            if codec::needs_setup_data(&first, &track.codec, &setup) {
+                writer.write_all(&setup)?;
             }
         }
-
-        for entry in entries {
-            let data = reader.read_variable_chunk(entry.offset, entry.size)?;
-            writer.write_all(&data)?;
-        }
+        write_chunks(&mut reader, entries, &mut writer)?;
         writer.flush()?;
 
+        let start_time = match (entries[0].pts, track.timebase_num, track.timebase_den) {
+            (Some(pts), Some(num), Some(den)) => {
+                timecode::pts_to_seconds(pts, num, den).unwrap_or(0.0)
+            }
+            _ => 0.0,
+        };
         track_outputs.push(ExtractTrackOutput {
             format,
             path: track_path,
             timebase_num: track.timebase_num,
             timebase_den: track.timebase_den,
             codec: track.codec.clone(),
+            start_time,
         });
     }
 
-    mux_tracks_with_ffmpeg(&track_outputs, &output, &metadata, &output_ext)?;
-
-    for output in &track_outputs {
-        let _ = fs::remove_file(&output.path);
-    }
-    let _ = fs::remove_dir(&temp_dir);
+    let metadata = if is_verified {
+        build_extract_metadata(&reader.manifest)?
+    } else {
+        Vec::new()
+    };
+    let metadata_path = temp_dir.path().join("metadata.txt");
+    fs::write(&metadata_path, format_ffmetadata(&metadata))
+        .context("Failed to write metadata file")?;
+    mux_tracks_with_ffmpeg(&track_outputs, &output, &metadata_path, &output_ext)?;
 
     println!("Extracted container written to {:?}", output);
+    if is_verified {
+        if let Err(error) = verify_extracted_media(&reader.manifest, &output) {
+            eprintln!(
+                "Note: 'verify-metadata' will not be able to confirm this copy, because muxing it \
+                 changed the stream framing ({:#}). Keep the .smed file as proof.",
+                error
+            );
+        }
+    }
     Ok(())
 }
 
-fn resolve_chunk_entries(
-    reader: &SmedReader<fs::File>,
-    track: &TrackMetadata,
-    file_len: u64,
-    track_count: usize,
-) -> Result<Vec<TrackChunkIndexEntry>> {
-    if let Some(entries) = reader.chunk_index_for_track(track.track_id) {
-        return Ok(entries.clone());
+/// Formats tags for ffmpeg's metadata file input. Long works have manifests that
+/// are too big to pass as command line arguments.
+fn format_ffmetadata(metadata: &[(String, String)]) -> String {
+    let escape = |text: &str| {
+        let mut escaped = String::with_capacity(text.len());
+        for c in text.chars() {
+            if matches!(c, '=' | ';' | '#' | '\\' | '\n') {
+                escaped.push('\\');
+            }
+            escaped.push(c);
+        }
+        escaped
+    };
+    let mut out = String::from(";FFMETADATA1\n");
+    for (key, value) in metadata {
+        out.push_str(&format!("{}={}\n", escape(key), escape(value)));
     }
-    if !track.chunk_index.is_empty() {
-        return Ok(track.chunk_index.clone());
-    }
-    if track_count == 1 {
-        let data_size = file_len.saturating_sub(reader.data_start());
-        return Ok(build_sequential_entries(
-            track.total_chunks,
-            track.chunk_size,
-            data_size,
-        ));
-    }
-    Err(anyhow!(
-        "Missing chunk index data for track {}",
-        track.track_id
-    ))
+    out
+}
+
+/// Raw H.264 has no timestamps, and ffmpeg alone does not work out the display
+/// order of B-frames. Its dts2pts filter does, where available (ffmpeg 6.1+).
+fn has_dts2pts_filter() -> bool {
+    std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-bsfs"])
+        .output()
+        .is_ok_and(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.trim() == "dts2pts")
+        })
 }
 
 fn mux_tracks_with_ffmpeg(
     tracks: &[ExtractTrackOutput],
-    output: &PathBuf,
-    metadata: &[(String, String)],
+    output: &Path,
+    metadata_path: &Path,
     output_ext: &str,
 ) -> Result<()> {
     let mut command = std::process::Command::new("ffmpeg");
-    command.arg("-y");
-    command.arg("-fflags").arg("+genpts");
-    command.arg("-avoid_negative_ts").arg("make_zero");
+    command.args(["-v", "error", "-nostdin", "-y"]);
 
+    // Tracks are cut at their own chunk boundaries, so in a clip they start at
+    // slightly different times. Keep that offset or the clip loses sync.
+    let first_start = tracks
+        .iter()
+        .map(|track| track.start_time)
+        .fold(f64::INFINITY, f64::min);
     for track in tracks {
+        command.args(["-fflags", "+genpts"]);
         if let (Some(num), Some(den)) = (track.timebase_num, track.timebase_den) {
             if num > 0 && den > 0 && matches!(track.codec.as_str(), "h264" | "h265" | "hevc") {
                 command.arg("-r").arg(format!("{}/{}", den, num));
             }
         }
+        command
+            .arg("-itsoffset")
+            .arg(format!("{:.6}", track.start_time - first_start));
         command.arg("-f").arg(&track.format);
         command.arg("-i").arg(&track.path);
     }
+    command.args(["-f", "ffmetadata", "-i"]).arg(metadata_path);
+
+    let h264_filter = if tracks.iter().any(|track| track.codec == "h264") && has_dts2pts_filter() {
+        "dts2pts"
+    } else {
+        "setts=pts=DTS"
+    };
+    for (index, track) in tracks.iter().enumerate() {
+        // Without an explicit map ffmpeg keeps only one track of each type.
+        command.arg("-map").arg(format!("{}:0", index));
+        match track.codec.as_str() {
+            "h264" => {
+                command.arg(format!("-bsf:{}", index)).arg(h264_filter);
+            }
+            "h265" | "hevc" => {
+                command.arg(format!("-bsf:{}", index)).arg("setts=pts=DTS");
+            }
+            _ => {}
+        }
+    }
+    command.arg("-map_metadata").arg(tracks.len().to_string());
     if output_ext == "mp4" {
-        command.arg("-movflags").arg("use_metadata_tags");
+        command.args(["-movflags", "use_metadata_tags"]);
     }
-    for (key, value) in metadata {
-        command.arg("-metadata").arg(format!("{}={}", key, value));
-    }
-    command.arg("-c").arg("copy").arg(output);
-    let status = command
-        .status()
-        .context("Failed to invoke ffmpeg for muxing")?;
-    if !status.success() {
-        return Err(anyhow!("ffmpeg failed with status {}", status));
+    command.args(["-avoid_negative_ts", "make_zero", "-c", "copy"]);
+    let result = command
+        .arg(output)
+        .output()
+        .context("Failed to invoke ffmpeg for muxing (is ffmpeg installed?)")?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "ffmpeg could not write {:?}: {}",
+            output,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
     }
     Ok(())
 }
@@ -1572,11 +1365,9 @@ fn clip_command(
     end_time: Option<f64>,
     track_id_to_clip: u32,
 ) -> Result<()> {
-    let key_bytes = fs::read(key_path).context("Failed to read key file")?;
-    let key_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| anyhow!("Invalid key size"))?;
-    let signing_key = SigningKey::from_bytes(&key_array);
+    ensure_not_input(&input, &output)?;
+    let signing_key = read_signing_key(&key_path)?;
+    let ttp_signer = crypto::get_ttp_signing_key()?;
     let clipper_display_name = clipper_name.and_then(|name| {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -1586,22 +1377,29 @@ fn clip_command(
         }
     });
 
-    let file_len = fs::metadata(&input)?.len();
     let mut reader = open_smed_reader(&input)?;
 
     let original_manifest = reader.manifest.clone();
 
-    // Enforce TTP oversight for clipping
-    verify_manifest_signatures(&original_manifest, "Input manifest for clipping")?;
+    // Never put a new signature on content that does not verify.
+    let layouts = verify_container(&mut reader, Some(&crypto::get_ttp_public_key()))
+        .context("The input file failed verification, so it cannot be clipped")?;
     let mut ancestry = Vec::new();
     let (original_owd, original_signature, input_mappings) = match &original_manifest.content {
         ManifestContent::Original(owd) => (
             owd.clone(),
-            original_manifest.signatures[0].signature.clone(),
+            original_manifest
+                .signatures
+                .iter()
+                .find(|entry| entry.public_key.eq_ignore_ascii_case(&owd.authors[0].author_id))
+                .context("Author signature not found")?
+                .signature
+                .clone(),
             None,
         ),
         ManifestContent::Derivative(dwd) => {
-            ancestry.extend(dwd.ancestry.clone());
+            // The parent already contains its own ancestry. Repeating it here would
+            // double the manifest with every generation.
             ancestry.push(original_manifest.clone());
             (
                 dwd.original_owd.clone(),
@@ -1627,7 +1425,12 @@ fn clip_command(
         ));
     }
 
-    let ref_entries = resolve_track_entries(&reader, &ref_track, file_len);
+    let ref_entries = layouts
+        .iter()
+        .find(|layout| layout.track.track_id == track_id_to_clip)
+        .with_context(|| format!("Track {} is not in this clip", track_id_to_clip))?
+        .entries
+        .clone();
     let (mut target_start_time, target_end_time) =
         if let (Some(st), Some(et)) = (start_time, end_time) {
             (st, et)
@@ -1646,31 +1449,58 @@ fn clip_command(
             ));
         };
 
+    if !(target_start_time >= 0.0 && target_end_time > target_start_time) {
+        return Err(anyhow!(
+            "Invalid clip range: the end must be after the start"
+        ));
+    }
+    if let (Some(first), Some(last)) = (ref_entries.first(), ref_entries.last()) {
+        let available = timecode::chunk_range_to_time_range(
+            &ref_track,
+            &ref_entries,
+            first.chunk_index,
+            last.chunk_index + 1,
+        );
+        if let Some((from, to)) = available {
+            if target_start_time >= to || target_end_time <= from {
+                return Err(anyhow!(
+                    "The requested range {:.2}s to {:.2}s is outside this file, which covers about \
+                     {:.2}s to {:.2}s of the original",
+                    target_start_time,
+                    target_end_time,
+                    from,
+                    to
+                ));
+            }
+        }
+    }
+
     // IDR adjustment: find the earliest IDR start across all video tracks
     let mut min_adjusted_start_time = target_start_time;
-    for track in &original_owd.tracks {
+    for TrackLayout {
+        track,
+        entries: track_entries,
+    } in &layouts
+    {
         if matches!(track.codec.as_str(), "h264" | "h265" | "hevc") {
-            let track_entries = resolve_track_entries(&reader, track, file_len);
             if track_entries.is_empty() {
                 continue;
             }
             if let Some((s, _)) = timecode::time_range_to_chunk_range(
                 track,
-                &track_entries,
+                track_entries,
                 Some(target_start_time),
                 Some(target_end_time),
             ) {
-                if let Ok(adjusted_start_chunk) = find_idr_start(&mut reader, &track_entries, s) {
-                    if let Some((chunk_time, _)) = timecode::chunk_range_to_time_range(
-                        track,
-                        &track_entries,
-                        adjusted_start_chunk,
-                        adjusted_start_chunk + 1,
-                    ) {
-                        if chunk_time < min_adjusted_start_time {
-                            min_adjusted_start_time = chunk_time;
-                        }
-                    }
+                let adjusted_start_chunk =
+                    find_idr_start(&mut reader, &track.codec, track_entries, s)?;
+                if let Some((chunk_time, _)) = timecode::chunk_range_to_time_range(
+                    track,
+                    track_entries,
+                    adjusted_start_chunk,
+                    adjusted_start_chunk + 1,
+                ) {
+                    min_adjusted_start_time = min_adjusted_start_time.min(chunk_time);
                 }
             }
         }
@@ -1680,21 +1510,38 @@ fn clip_command(
     let mut track_clip_results = Vec::new();
     let mut final_clip_mappings = Vec::new();
 
-    for track in &original_owd.tracks {
-        let track_entries = resolve_track_entries(&reader, track, file_len);
+    for TrackLayout {
+        track,
+        entries: track_entries,
+    } in &layouts
+    {
         if track_entries.is_empty() {
+            continue;
+        }
+        if track.codec.eq_ignore_ascii_case("raw") {
+            eprintln!(
+                "Warning: track {} is opaque data and is left out of the clip.",
+                track.track_id
+            );
             continue;
         }
 
         let range = timecode::time_range_to_chunk_range(
             track,
-            &track_entries,
+            track_entries,
             Some(target_start_time),
             Some(target_end_time),
         );
         let (s, e) = match range {
             Some(r) => r,
-            None => continue,
+            None => {
+                return Err(anyhow!(
+                    "Track {} ({}) has no usable timing, so the clip would lose it. \
+                     Sign the media again from an MP4 or MKV file to record its timing.",
+                    track.track_id,
+                    track.codec
+                ))
+            }
         };
 
         let mut clip_chunks = Vec::new();
@@ -1705,7 +1552,7 @@ fn clip_command(
             if let Some(m) = mapping {
                 let proof_map: HashMap<u64, &signmedia::models::MerkleProof> =
                     m.proofs.iter().map(|p| (p.chunk_index, p)).collect();
-                for entry in &track_entries {
+                for entry in track_entries {
                     if entry.chunk_index >= s && entry.chunk_index < e {
                         let chunk = reader.read_variable_chunk(entry.offset, entry.size)?;
                         let proof = proof_map.get(&entry.chunk_index).context(format!(
@@ -1719,15 +1566,13 @@ fn clip_command(
             }
         } else {
             let mut original_hashes = Vec::new();
-            let mut sorted_entries = track_entries.clone();
-            sorted_entries.sort_by_key(|entry| entry.chunk_index);
-            for entry in &sorted_entries {
+            for entry in track_entries {
                 let chunk = reader.read_variable_chunk(entry.offset, entry.size)?;
                 original_hashes.push(crypto::hash_data(&chunk));
             }
             let tree = MerkleTree::new(original_hashes);
 
-            for entry in &track_entries {
+            for entry in track_entries {
                 if entry.chunk_index >= s && entry.chunk_index < e {
                     let chunk = reader.read_variable_chunk(entry.offset, entry.size)?;
                     let mut proof = tree.generate_proof(entry.chunk_index as usize, entry.pts);
@@ -1776,7 +1621,6 @@ fn clip_command(
     let content_hash = hash_manifest_content(&content)?;
     let author_signature = crypto::sign(&content_hash, &signing_key);
 
-    let ttp_signer = crypto::get_ttp_signing_key()?;
     let ttp_signature = crypto::sign_with_ttp(&content_hash, &ttp_signer);
     let manifest = SignedManifest {
         content,
@@ -1803,6 +1647,8 @@ fn clip_command(
     let out_file = fs::File::create(&output).context("Failed to create output file")?;
     let mut writer = SmedWriter::new(out_file);
     writer.write_all(&manifest, &track_table, &chunk_table, &all_chunks)?;
+    drop(writer);
+    check_written_file(&output)?;
 
     println!(
         "Successfully created clip with {} tracks: {:?}",
