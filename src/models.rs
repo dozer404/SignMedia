@@ -1,3 +1,6 @@
+//! The frozen `.smed` v1/v2 manifest types. Signatures cover their JSON form, so any
+//! change to a field, its order or its name would invalidate existing files.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -40,7 +43,9 @@ pub struct TrackMetadata {
     #[serde(default)]
     pub timebase_den: Option<u32>,
     pub merkle_root: String,             // Hex encoded
-    pub perceptual_hash: Option<String>, // Hex encoded
+    /// Base64 hash of the *encoded* bytes, which says nothing about how the media
+    /// looks. Never compare it with a [`crate::fingerprint`] value.
+    pub perceptual_hash: Option<String>,
     pub total_chunks: u64,
     pub chunk_size: u64,
     #[serde(default)]

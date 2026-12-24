@@ -15,6 +15,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
+/// Longest accepted chain of clips of clips.
+pub const MAX_ANCESTRY: usize = 32;
+
 /// The hash that every manifest signature covers.
 pub fn hash_manifest_content(content: &ManifestContent) -> Result<Hash> {
     Ok(crypto::hash_data(&serde_json::to_vec(content)?))
@@ -155,6 +158,11 @@ pub fn ancestor_chain(dwd: &DerivativeWorkDescriptor) -> Result<Vec<&SignedManif
     let mut current = dwd;
     while let Some((parent, earlier)) = current.ancestry.split_last() {
         chain.push(parent);
+        ensure!(
+            chain.len() <= MAX_ANCESTRY,
+            "The clip has more than {} ancestors",
+            MAX_ANCESTRY
+        );
         let ManifestContent::Derivative(parent_dwd) = &parent.content else {
             ensure!(earlier.is_empty(), "Ancestry continues past the original work");
             break;
@@ -253,6 +261,7 @@ pub struct TrackLayout {
 ///
 /// The container index is not signed, so this alone proves nothing about the data.
 pub fn resolve_layout<R: Read + Seek>(reader: &SmedReader<R>) -> Result<Vec<TrackLayout>> {
+    verify_track_table(reader)?;
     let tracks = tracks_of(&reader.manifest);
     let mut layouts = Vec::new();
     match &reader.manifest.content {
@@ -309,6 +318,33 @@ pub fn resolve_layout<R: Read + Seek>(reader: &SmedReader<R>) -> Result<Vec<Trac
             }
         })
         .collect())
+}
+
+/// The track table repeats signed facts, so it must agree with them.
+fn verify_track_table<R: Read + Seek>(reader: &SmedReader<R>) -> Result<()> {
+    let mut seen = HashSet::new();
+    for entry in &reader.track_table {
+        ensure!(seen.insert(entry.track_id), "Track table lists track {} twice", entry.track_id);
+        let signed = tracks_of(&reader.manifest)
+            .iter()
+            .find(|track| track.track_id == entry.track_id)
+            .with_context(|| format!("Track table lists unknown track {}", entry.track_id))?;
+        let expected = match &reader.manifest.content {
+            ManifestContent::Original(_) => signed.total_chunks,
+            ManifestContent::Derivative(dwd) => dwd
+                .clip_mappings
+                .iter()
+                .filter(|mapping| mapping.track_id == entry.track_id)
+                .map(|mapping| mapping.proofs.len() as u64)
+                .sum(),
+        };
+        ensure!(
+            entry.codec == signed.codec && entry.total_chunks == expected,
+            "Track table disagrees with the manifest about track {}",
+            entry.track_id
+        );
+    }
+    Ok(())
 }
 
 fn sequential_entries(track: &TrackMetadata, data_len: u64) -> Result<Vec<TrackChunkIndexEntry>> {

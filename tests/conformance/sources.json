@@ -1,0 +1,49 @@
+{
+  "about": "Everything the conformance checks depend on, with its version and licence.",
+  "specification": {
+    "name": "C2PA Technical Specification",
+    "version": "2.3",
+    "url": "https://spec.c2pa.org/specifications/specifications/2.3/specs/C2PA_Specification.html",
+    "licence": "CC BY 4.0",
+    "note": "Read, not copied. SignMedia writes version 2 claims."
+  },
+  "implementations": [
+    {
+      "name": "c2pa",
+      "version": "0.92.10",
+      "kind": "Rust crate used by SignMedia",
+      "url": "https://github.com/contentauth/c2pa-rs",
+      "licence": "MIT OR Apache-2.0"
+    },
+    {
+      "name": "c2patool",
+      "version": "0.29.1",
+      "kind": "command line validator",
+      "url": "https://github.com/contentauth/c2pa-rs",
+      "licence": "MIT OR Apache-2.0",
+      "note": "Built from the same source code as the c2pa crate, so it is NOT an independent implementation. It checks that other users of the SDK can read the files."
+    },
+    {
+      "name": "@trustnxt/c2pa-ts",
+      "version": "0.14.1",
+      "kind": "TypeScript validator",
+      "url": "https://github.com/TrustNXT/c2pa-ts",
+      "licence": "Apache-2.0",
+      "note": "An independent implementation. It checks signatures and hashes but does not validate the chain of trust."
+    }
+  ],
+  "vectors": [
+    {
+      "path": "tests/fixtures/merkle/vectors-v1.json",
+      "origin": "tests/conformance/reference.py",
+      "licence": "same as this repository"
+    },
+    {
+      "path": "tests/fixtures/legacy/",
+      "origin": "SignMedia at commit a99cc7f, see the README there",
+      "licence": "same as this repository"
+    }
+  ],
+  "media": "Generated with ffmpeg test sources in each run. No third-party media is used.",
+  "trust": "A certificate authority made in each run. No public trust list is used, so results do not change when a list does."
+}

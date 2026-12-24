@@ -28,9 +28,9 @@ pub const VERSION_V2: u32 = 2;
 /// Section types:
 /// 1 = Manifest JSON
 /// 2 = Track data (chunk bytes)
-/// 3 = Track table (future)
-/// 4 = Index data (future)
-/// 5 = Extra metadata (future)
+/// 3 = Track table
+/// 4 = Index data
+/// 5 = Extra metadata (reserved, never written)
 pub const SECTION_TYPE_MANIFEST: u32 = 1;
 pub const SECTION_TYPE_TRACK_DATA: u32 = 2;
 pub const SECTION_TYPE_TRACK_TABLE: u32 = 3;
@@ -187,6 +187,9 @@ impl<W: Write> SmedWriter<W> {
 
 pub struct SmedReader<R: Read + Seek> {
     reader: R,
+    pub version: u32,
+    /// Type and length of sections this program does not know. They are not signed.
+    pub unknown_sections: Vec<(u32, u64)>,
     pub manifest: SignedManifest,
     pub track_table: Vec<TrackTableEntry>,
     pub chunk_index: HashMap<u32, Vec<TrackChunkIndexEntry>>,
@@ -210,7 +213,7 @@ impl<R: Read + Seek> SmedReader<R> {
         match version {
             VERSION_V1 => Self::read_v1(reader),
             VERSION_V2 => Self::read_v2(reader),
-            _ => Err(anyhow!("Unsupported version")),
+            _ => Err(anyhow!("Unsupported version {}", version)),
         }
     }
 
@@ -232,6 +235,8 @@ impl<R: Read + Seek> SmedReader<R> {
 
         Ok(Self {
             reader,
+            version: VERSION_V1,
+            unknown_sections: Vec::new(),
             manifest,
             track_table: Vec::new(),
             chunk_index: HashMap::new(),
@@ -242,6 +247,7 @@ impl<R: Read + Seek> SmedReader<R> {
 
     fn read_v2(mut reader: R) -> Result<Self> {
         let mut manifest: Option<SignedManifest> = None;
+        let mut unknown_sections = Vec::new();
         let mut track_table = Vec::new();
         let mut chunk_index: HashMap<u32, Vec<TrackChunkIndexEntry>> = HashMap::new();
         let mut data_start = None;
@@ -297,7 +303,8 @@ impl<R: Read + Seek> SmedReader<R> {
                             .push(entry.chunk);
                     }
                 }
-                _ => {
+                other => {
+                    unknown_sections.push((other, header.length));
                     skip_bytes(&mut reader, header.length)?;
                 }
             }
@@ -308,6 +315,8 @@ impl<R: Read + Seek> SmedReader<R> {
         let data_len = data_len.unwrap_or(0);
         Ok(Self {
             reader,
+            version: VERSION_V2,
+            unknown_sections,
             manifest,
             track_table,
             chunk_index,
@@ -446,7 +455,15 @@ fn decode_track_table<R: Read>(reader: &mut R, length: u64) -> Result<Vec<TrackT
             chunk_index_count,
         });
     }
+    ensure_fully_read(&cursor)?;
     Ok(entries)
+}
+
+fn ensure_fully_read(cursor: &std::io::Cursor<Vec<u8>>) -> Result<()> {
+    if cursor.position() != cursor.get_ref().len() as u64 {
+        return Err(anyhow!("Table section has bytes after its last entry"));
+    }
+    Ok(())
 }
 
 fn encode_chunk_table(entries: &[ChunkTableEntry]) -> Result<Vec<u8>> {
@@ -489,6 +506,7 @@ fn decode_chunk_table<R: Read>(reader: &mut R, length: u64) -> Result<Vec<ChunkT
             },
         });
     }
+    ensure_fully_read(&cursor)?;
     Ok(entries)
 }
 

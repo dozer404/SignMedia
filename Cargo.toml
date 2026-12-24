@@ -2,6 +2,13 @@
 name = "signmedia"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.96"
+
+[features]
+# Capture attestation with keys in a PKCS#11 token. Experimental.
+pkcs11 = ["dep:cryptoki"]
+# Post-quantum archive receipts. Experimental, and not part of C2PA.
+experimental-pq = ["dep:ml-dsa"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -25,8 +32,32 @@ ark-std = "0.5.0"
 ark-ff = "0.5.0"
 ark-snark = "0.5.1"
 dotenvy = "0.15.7"
-c2pa = { version = "0.36", features = ["file_io", "unstable_api"] }
+sha2 = "0.10"
 tempfile = "3.8"
 
-[dev-dependencies]
-image = "0.23"
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Random numbers from the browser
+getrandom = { version = "0.2", features = ["js"] }
+uuid = { version = "1.6", features = ["js"] }
+
+# Everything below needs a C toolchain or a file system, so the WASM build omits it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cryptoki = { version = "0.12.1", optional = true }
+ml-dsa = { version = "0.1.3", optional = true, default-features = false, features = ["alloc"] }
+c2pa = { version = "=0.92.10", features = ["file_io"] }
+image = { version = "0.23.14", default-features = false, features = ["jpeg", "png"] }
+openssl = "0.10"
+tar = { version = "0.4.47", default-features = false }
+x509-parser = "0.18"
+
+# Hashing and signature checks dominate the tests, so always optimize them.
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.img_hash]
+opt-level = 3

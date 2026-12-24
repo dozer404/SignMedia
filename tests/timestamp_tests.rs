@@ -1,47 +1,85 @@
-use base64::{engine::general_purpose, Engine as _};
-use signmedia::crypto::hash_data;
-use signmedia::provenance::{
-    validate_timestamp_evidence, verify_timestamp_imprint, Rfc3161TimestampToken,
-    TsaRequirementMode,
-};
+//! Trusted time from a local RFC 3161 server.
+
+mod common;
+
 use chrono::Utc;
+use common::{Bench, Tsa, TsaMode};
+use signmedia::c2pa_backend::{sign_file, verify_file, Origin, TimestampOptions};
+use signmedia::provenance::types::*;
+use std::path::PathBuf;
+
+fn sign(bench: &Bench, tsa: &str, is_required: bool) -> anyhow::Result<(PathBuf, Vec<String>)> {
+    let input = bench.image("in.jpg");
+    let output = bench.path("out.jpg");
+    let mut options = bench.options();
+    options.timestamp = Some(TimestampOptions {
+        url: tsa.into(),
+        is_required,
+        timeout_ms: 1000,
+        attempts: 1,
+    });
+    let notes = sign_file(&input, &output, Origin::Import, options)?;
+    Ok((output, notes))
+}
 
 #[test]
-fn test_rfc3161_timestamp_imprint_verification() -> anyhow::Result<()> {
-    let data = b"sample media data for timestamping";
-    let data_hash = hash_data(data);
+fn trusted_time_needs_the_tsa_root_not_the_signer_root() {
+    let bench = Bench::new();
+    let tsa = Tsa::start(TsaMode::Correct);
+    let (output, notes) = sign(&bench, &tsa.url, true).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
 
-    let valid_raw_b64 = general_purpose::STANDARD.encode(vec![0xAAu8; 32]);
+    let mut trust = bench.trust();
+    trust.loaded.tsa_pem = tsa.root_pem.clone();
+    trust.require_timestamp = true;
+    let report = verify_file(&output, &trust, Utc::now()).unwrap();
+    assert_eq!(report.outcome, Outcome::Valid, "{report:#?}");
+    assert_eq!(report.timestamp_status, TimestampStatus::Trusted);
+    let age = Utc::now() - report.times.trusted.unwrap();
+    assert!((0..60).contains(&age.num_seconds()));
+    assert!(report.times.claimed.is_none());
 
-    let token = Rfc3161TimestampToken {
-        tsa_name: "SignMedia TSA".to_string(),
-        timestamp: Utc::now(),
-        message_imprint: hex::encode(data_hash),
-        raw_token_b64: valid_raw_b64,
-    };
+    // The signer's root must not vouch for time, nor the TSA's root for signers.
+    let mut trust = bench.trust();
+    trust.require_timestamp = true;
+    let report = verify_file(&output, &trust, Utc::now()).unwrap();
+    assert_eq!(report.outcome, Outcome::PolicyFailed, "{report:#?}");
+    assert_eq!(report.timestamp_status, TimestampStatus::Untrusted);
+    assert!(report.times.trusted.is_none());
 
-    assert!(verify_timestamp_imprint(&token, data)?);
-    assert!(validate_timestamp_evidence(
-        Some(&token),
-        data,
-        TsaRequirementMode::Required
-    )?);
+    let mut trust = bench.trust();
+    trust.loaded.tsa_pem = std::mem::replace(&mut trust.loaded.c2pa_signer_pem, tsa.root_pem);
+    let report = verify_file(&output, &trust, Utc::now()).unwrap();
+    assert_eq!(report.outcome, Outcome::PolicyFailed);
+    assert_eq!(report.signer_trust, TrustStatus::Untrusted);
+}
 
-    let tampered_data = b"tampered media data";
-    assert!(!verify_timestamp_imprint(&token, tampered_data)?);
+#[test]
+fn required_time_fails_closed_and_optional_time_is_visibly_absent() {
+    let mut urls = vec!["http://127.0.0.1:9/closed-port".to_string()];
+    for mode in [
+        TsaMode::WrongImprint,
+        TsaMode::WrongNonce,
+        TsaMode::Garbage,
+        TsaMode::Silent,
+    ] {
+        urls.push(Tsa::start(mode).url);
+    }
+    for (index, url) in urls.iter().enumerate() {
+        let bench = Bench::new();
+        assert!(sign(&bench, url, true).is_err(), "case {index}");
+        assert!(!bench.path("out.jpg").exists());
 
-    // Test garbage raw_token_b64 rejection (R05)
-    let garbage_token = Rfc3161TimestampToken {
-        tsa_name: "Fake TSA".to_string(),
-        timestamp: Utc::now(),
-        message_imprint: hex::encode(data_hash),
-        raw_token_b64: "NOT A TOKEN".to_string(),
-    };
-    assert!(verify_timestamp_imprint(&garbage_token, data).is_err());
+        let (output, notes) = sign(&bench, url, false).unwrap();
+        assert!(notes[0].contains("No trusted time"), "case {index}: {notes:?}");
+        let report = verify_file(&output, &bench.trust(), Utc::now()).unwrap();
+        assert_eq!(report.outcome, Outcome::Valid);
+        assert_eq!(report.timestamp_status, TimestampStatus::Absent);
+        assert!(report.times.trusted.is_none());
 
-    // Test missing token under Required vs Optional mode
-    assert!(!validate_timestamp_evidence(None, data, TsaRequirementMode::Optional)?);
-    assert!(validate_timestamp_evidence(None, data, TsaRequirementMode::Required).is_err());
-
-    Ok(())
+        let mut trust = bench.trust();
+        trust.require_timestamp = true;
+        let report = verify_file(&output, &trust, Utc::now()).unwrap();
+        assert_eq!(report.outcome, Outcome::PolicyFailed);
+    }
 }

@@ -34,12 +34,8 @@ impl MerkleTree {
                     hasher.update(&chunk[1]);
                     next_level.push(hasher.finalize().into());
                 } else {
-                    // Odd number of nodes, promote the last one
-                    // In a standard Merkle tree, we might duplicate or just promote.
-                    // Promoting can be insecure in some contexts (second preimage),
-                    // but for this v1 it's simple.
-                    // Better: hash(chunk[0] || chunk[0]) or just use a well-known construction.
-                    // For simplicity, let's just promote but be aware.
+                    // Frozen v1 behavior: an odd last node moves up unchanged. New work
+                    // uses `lineage::merkle`, which separates leaves from nodes.
                     next_level.push(chunk[0]);
                 }
             }
@@ -99,9 +95,9 @@ pub fn verify_proof(root: Hash, proof: &MerkleProof) -> bool {
             return false;
         };
         current_hash = if step.is_left {
-            hash_pair(&[], &sibling, &current_hash)
+            hash_pair(&sibling, &current_hash)
         } else {
-            hash_pair(&[], &current_hash, &sibling)
+            hash_pair(&current_hash, &sibling)
         };
     }
     current_hash == root
@@ -117,12 +113,11 @@ pub fn verify_proof_at(root: Hash, proof: &MerkleProof, leaf_count: u64) -> bool
     let Some(leaf) = decode_hash(&proof.hash) else {
         return false;
     };
-    walk_proof(leaf, proof, leaf_count, &[], None) == Some(root)
+    walk_proof(leaf, proof, leaf_count) == Some(root)
 }
 
-fn hash_pair(prefix: &[u8], left: &Hash, right: &Hash) -> Hash {
+fn hash_pair(left: &Hash, right: &Hash) -> Hash {
     let mut hasher = Hasher::new();
-    hasher.update(prefix);
     hasher.update(left);
     hasher.update(right);
     hasher.finalize().into()
@@ -132,8 +127,6 @@ fn walk_proof(
     leaf: Hash,
     proof: &MerkleProof,
     leaf_count: u64,
-    node_prefix: &[u8],
-    promote_prefix: Option<u8>,
 ) -> Option<Hash> {
     if proof.chunk_index >= leaf_count {
         return None;
@@ -151,102 +144,15 @@ fn walk_proof(
             }
             let sibling = decode_hash(&step.hash)?;
             current = if is_right {
-                hash_pair(node_prefix, &sibling, &current)
+                hash_pair(&sibling, &current)
             } else {
-                hash_pair(node_prefix, &current, &sibling)
+                hash_pair(&current, &sibling)
             };
-        } else if let Some(prefix) = promote_prefix {
-            let mut hasher = Hasher::new();
-            hasher.update(&[prefix]);
-            hasher.update(&current);
-            current = hasher.finalize().into();
         }
         index /= 2;
         level_len = level_len.div_ceil(2);
     }
     steps.next().is_none().then_some(current)
-}
-
-pub struct MerkleTreeV2 {
-    pub nodes: Vec<Vec<Hash>>,
-}
-
-impl MerkleTreeV2 {
-    pub fn new(track_id: u32, chunks: &[&[u8]]) -> Self {
-        if chunks.is_empty() {
-            let mut hasher = Hasher::new();
-            hasher.update(&[0x02]);
-            hasher.update(b"EMPTY_TREE");
-            let empty_root: Hash = hasher.finalize().into();
-            return Self {
-                nodes: vec![vec![empty_root]],
-            };
-        }
-
-        let mut leaves: Vec<Hash> = Vec::with_capacity(chunks.len());
-        for (idx, chunk) in chunks.iter().enumerate() {
-            leaves.push(hash_leaf_v2(track_id, idx as u64, chunk));
-        }
-
-        let mut nodes: Vec<Vec<Hash>> = vec![leaves];
-        while nodes.last().unwrap().len() > 1 {
-            let current_level = nodes.last().unwrap();
-            let mut next_level: Vec<Hash> = Vec::new();
-            for chunk in current_level.chunks(2) {
-                if chunk.len() == 2 {
-                    let mut hasher = Hasher::new();
-                    hasher.update(&[0x01]);
-                    hasher.update(&chunk[0]);
-                    hasher.update(&chunk[1]);
-                    let h: Hash = hasher.finalize().into();
-                    next_level.push(h);
-                } else {
-                    let mut hasher = Hasher::new();
-                    hasher.update(&[0x03]);
-                    hasher.update(&chunk[0]);
-                    let h: Hash = hasher.finalize().into();
-                    next_level.push(h);
-                }
-            }
-            nodes.push(next_level);
-        }
-
-        Self { nodes }
-    }
-
-    pub fn generate_proof(&self, index: usize, pts: Option<i64>) -> MerkleProof {
-        build_proof(&self.nodes, index, pts)
-    }
-
-    pub fn root(&self) -> Hash {
-        *self.nodes.last().unwrap().first().unwrap()
-    }
-}
-
-fn hash_leaf_v2(track_id: u32, chunk_index: u64, chunk: &[u8]) -> Hash {
-    let mut hasher = Hasher::new();
-    hasher.update(&[0x00]);
-    hasher.update(&track_id.to_le_bytes());
-    hasher.update(&chunk_index.to_le_bytes());
-    hasher.update(chunk);
-    hasher.finalize().into()
-}
-
-/// Verifies a v2 proof for `chunk` at `proof.chunk_index` of `track_id`, in a tree
-/// of `leaf_count` leaves. The leaf is recomputed from the chunk bytes.
-pub fn verify_proof_v2(
-    root: Hash,
-    proof: &MerkleProof,
-    track_id: u32,
-    leaf_count: u64,
-    chunk: &[u8],
-) -> bool {
-    if proof.path.len() > 64 {
-        return false;
-    }
-    let leaf = hash_leaf_v2(track_id, proof.chunk_index, chunk);
-    decode_hash(&proof.hash) == Some(leaf)
-        && walk_proof(leaf, proof, leaf_count, &[0x01], Some(0x03)) == Some(root)
 }
 
 pub trait SecureSigner {
@@ -334,6 +240,8 @@ pub fn sign_with_ttp(data: &[u8], signing_key: &SigningKey) -> Signature {
     signing_key.sign(data)
 }
 
+/// Frozen `.smed` fingerprint. It joins the fields without separators, so different
+/// authors can share one. See [`compute_authorship_fingerprint_v2`].
 pub fn compute_authorship_fingerprint(authors: &[crate::models::AuthorMetadata]) -> String {
     let mut hasher = Hasher::new();
     for author in authors {
@@ -370,6 +278,9 @@ pub fn compute_derivative_fingerprint(clipper_id: &str) -> String {
     hex::encode(hasher.finalize().as_bytes())
 }
 
+/// Legacy value: treats *encoded* bytes as pixels, so it does not describe how the
+/// media looks. Kept only to write `.smed` files as before. For similarity, use
+/// [`crate::fingerprint`].
 pub fn compute_perceptual_hash(data: &[u8]) -> Option<String> {
     // Treat data as a square grayscale image if possible
     let size = (data.len() as f64).sqrt() as u32;
