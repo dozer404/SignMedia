@@ -1,4 +1,4 @@
-//! `org.signmedia.chunk-lineage`: proof that a clip's exact packets come from its
+//! `io.github.dozer404.signmedia.chunk-lineage`: proof that a clip's exact packets come from its
 //! C2PA parent, without needing the parent's media.
 //!
 //! C2PA already says which file a clip was made from and who signed it. This custom
@@ -12,7 +12,7 @@ use anyhow::{bail, ensure, Context, Result};
 use merkle::{Packet, TrackContext};
 use serde::{Deserialize, Serialize};
 
-pub const LABEL: &str = "org.signmedia.chunk-lineage";
+pub const LABEL: &str = "io.github.dozer404.signmedia.chunk-lineage";
 pub const VERSION: u32 = 1;
 /// Longest chain of clips of clips that carries proofs.
 pub const MAX_SOURCES: usize = 32;

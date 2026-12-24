@@ -14,9 +14,9 @@ pub use visual::*;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub const LABEL: &str = "org.signmedia.fingerprint";
+pub const LABEL: &str = "io.github.dozer404.signmedia.fingerprint";
 /// Gradient hash of the decoded picture, 16 by 16 cells.
-pub const ALGORITHM: &str = "org.signmedia.gradient-256.v1";
+pub const ALGORITHM: &str = "io.github.dozer404.signmedia.gradient-256.v1";
 pub const BITS: u32 = 256;
 /// Largest distance that counts as similar, chosen in the evaluation.
 pub const SIMILAR_DISTANCE: u32 = 48;

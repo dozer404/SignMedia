@@ -13,7 +13,7 @@ signmedia fingerprint --input found.mp4 --compare original.mp4
 After a match, check the original's credentials with `verify`, and compare the two files
 yourself. The copy itself stays unproven.
 
-## How it works (`org.signmedia.gradient-256.v1`)
+## How it works (`io.github.dozer404.signmedia.gradient-256.v1`)
 
 1. Decode the picture. For JPEG, turn it upright as its EXIF tag says. PNG and JPEG are
    decoded by the `image` crate, and video by ffmpeg.
@@ -28,7 +28,7 @@ Two files are *similar* if at least half of the shorter one's frames have a fram
 other that differs in **at most 48 of 256 bits**. This also finds clips. Sound, documents
 and damaged files give an error and no fingerprint.
 
-`sign --fingerprint` stores the result in a `org.signmedia.fingerprint` assertion. This is
+`sign --fingerprint` stores the result in a `io.github.dozer404.signmedia.fingerprint` assertion. This is
 a custom assertion and not a C2PA soft binding, since the algorithm is not on C2PA's list.
 SignMedia has no index to search in. An index would only suggest a candidate, whose
 credentials then have to be verified.

@@ -269,7 +269,6 @@ them come from `gen-key`. [SPEC.md](SPEC.md) describes the format.
 
 - Formal C2PA conformance. SignMedia is **not certified**. See
   [what is missing](docs/conformance-readiness.md)
-- Confirming that the project owns `signmedia.org`, whose name is in the labels
 - WebM and MKV output, which the C2PA SDK cannot sign
 - Subtitle tracks, which are left out of clips (with a note)
 - A public [transparency log](docs/transparency-log-design.md) (design only)

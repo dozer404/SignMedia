@@ -17,7 +17,7 @@ their tests.
 | [#26](https://github.com/dozer404/SignMedia/issues/26) | Official C2PA SDK and commands | Done |  |
 | [#27](https://github.com/dozer404/SignMedia/issues/27) | Certificates and trust configuration instead of a TTP | Done |  |
 | [#28](https://github.com/dozer404/SignMedia/issues/28) | Lineage as C2PA ingredients and actions | Done |  |
-| [#29](https://github.com/dozer404/SignMedia/issues/29) | Chunk lineage assertion | Done | The label's name is provisional until the project confirms that it owns `signmedia.org` |
+| [#29](https://github.com/dozer404/SignMedia/issues/29) | Chunk lineage assertion | Done | The label uses the name of the project's GitHub account, `io.github.dozer404` |
 | [#30](https://github.com/dozer404/SignMedia/issues/30) | Trusted timestamps | Done |  |
 | [#31](https://github.com/dozer404/SignMedia/issues/31) | Revocation and old signatures | Done | The transparency log is a design only |
 | [#32](https://github.com/dozer404/SignMedia/issues/32) | Fingerprints of decoded pictures | Done | Measured on drawn pictures, not photographs |

@@ -15,7 +15,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-pub const SMED_EVIDENCE_LABEL: &str = "org.signmedia.smed-evidence";
+pub const SMED_EVIDENCE_LABEL: &str = "io.github.dozer404.signmedia.smed-evidence";
 const GENERATOR: &str = "SignMedia";
 
 /// Where the file being signed comes from.

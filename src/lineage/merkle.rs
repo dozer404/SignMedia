@@ -1,4 +1,4 @@
-//! The packet tree behind `org.signmedia.chunk-lineage`.
+//! The packet tree behind `io.github.dozer404.signmedia.chunk-lineage`.
 //!
 //! `docs/merkle-profile.md` specifies it and `tests/fixtures/merkle/vectors-v1.json`
 //! holds test vectors. The `.smed` tree in [`crate::crypto`] is older and different.
@@ -31,7 +31,7 @@ pub struct Packet {
 impl TrackContext {
     pub fn hash(&self) -> Hash {
         let mut hasher = Hasher::new();
-        hasher.update(b"org.signmedia.chunk-lineage\0");
+        hasher.update(b"io.github.dozer404.signmedia.chunk-lineage\0");
         hasher.update(&self.track_id.to_le_bytes());
         hasher.update(&(self.codec.len() as u64).to_le_bytes());
         hasher.update(self.codec.as_bytes());

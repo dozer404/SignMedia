@@ -289,7 +289,8 @@ def read_smed(data, ttp=None):
 
 def tree_context(track):
     codec = track["codec"].encode()
-    return blake3(b"org.signmedia.chunk-lineage\0" + struct.pack("<IQ", track["track_id"], len(codec))
+    domain = b"io.github.dozer404.signmedia.chunk-lineage\0"
+    return blake3(domain + struct.pack("<IQ", track["track_id"], len(codec))
                   + codec + struct.pack("<II", *track["timebase"]))
 
 
@@ -354,7 +355,7 @@ def vectors():
                   [packet(f"audio {i}", 1024 * i - 1024) for i in range(6)]))
     cases.append(("no-timestamps", audio, [packet(f"audio {i}", None) for i in range(3)]))
     cases.append(("repeated-packets", audio, [packet("silence", 1024 * i) for i in range(4)]))
-    return {"profile": "org.signmedia.chunk-lineage",
+    return {"profile": "io.github.dozer404.signmedia.chunk-lineage",
             "cases": [{"name": name, **tree_vector(track, packets)}
                       for name, track, packets in cases]}
 

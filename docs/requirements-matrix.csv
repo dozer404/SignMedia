@@ -37,7 +37,7 @@ issue,phase,requirement,status,checked_by,remark
 #29,4,Clips of clips are proven without the source media,done,nested_clip_is_proven_against_both_sources,
 #29,4,Every changed field is refused,done,every_changed_field_is_rejected; audio_moved_against_video_is_rejected,
 #29,4,Re-encoding gives no proof,done,reencoded_media_gets_no_proof,
-#29,4,Ownership of the name org.signmedia is confirmed,open,,Decision of the project owner. The documents call the name provisional
+#29,4,The label uses a name that the project controls,done,docs/assertions/chunk-lineage-v1.md,The GitHub account's own namespace
 #30,6,"Local server: right, wrong hash, wrong nonce, garbage, silent, unknown root",done,timestamp_tests,
 #30,6,"Required time fails closed, optional time is visibly absent",done,required_time_fails_closed_and_optional_time_is_visibly_absent,
 #30,6,"Stated, trusted and observed time are separate",done,timestamp_tests; time_and_status_options,

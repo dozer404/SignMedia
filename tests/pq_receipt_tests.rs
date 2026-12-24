@@ -49,7 +49,7 @@ fn every_change_is_rejected() {
     let stranger = PqSigner::generate().unwrap();
     assert!(receipt.verify(store, &stranger.public_key()).is_err());
     let changes: [fn(&mut PqReceipt); 8] = [
-        |r| r.profile = "org.signmedia.pq-receipt.v2".into(),
+        |r| r.profile = "io.github.dozer404.signmedia.pq-receipt.v2".into(),
         |r| r.algorithm = "ML-DSA-44".into(),
         |r| r.key_id = "00".repeat(32),
         |r| r.public_key.truncate(100),

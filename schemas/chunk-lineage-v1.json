@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "org.signmedia.chunk-lineage",
+  "title": "io.github.dozer404.signmedia.chunk-lineage",
   "description": "Proof that the exact packets of a file come from its C2PA parents. See docs/assertions/chunk-lineage-v1.md.",
   "type": "object",
   "required": ["version", "packet_hash", "tree", "tracks"],

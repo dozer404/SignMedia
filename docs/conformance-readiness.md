@@ -87,7 +87,6 @@ SignMedia would be both a **generator** product (it signs) and a **validator** p
 | Evidence that output conforms | Developers | Partly there: the comparison above |
 | Evidence that validation is correct | Developers | Partly there. The program may ask for its own test files |
 | Certificate from an authority on the C2PA trust list | Project owner, after C2PA's approval | Open |
-| Own `signmedia.org`, or rename the custom assertions | Project owner | Open |
 
 ### Known gaps for the security document
 

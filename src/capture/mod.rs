@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
 
-pub const LABEL: &str = "org.signmedia.capture-attestation";
+pub const LABEL: &str = "io.github.dozer404.signmedia.capture-attestation";
 const DOMAIN: &[u8] = b"SignMedia-Capture-v1\0";
 const MAX_STATEMENT: usize = 64 * 1024;
 

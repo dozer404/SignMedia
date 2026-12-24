@@ -57,16 +57,16 @@ unknown source trusted.
 | --- | --- | --- |
 | `cawg.metadata` | CAWG | Names given with `--author`, `--editor`, `--publisher`, `--captured-by` |
 | `cawg.identity` | CAWG | A person's own signature over those names |
-| [`org.signmedia.chunk-lineage`](assertions/chunk-lineage-v1.md) | SignMedia | Packet proofs, in every MP4 |
-| [`org.signmedia.fingerprint`](fingerprint-evaluation.md) | SignMedia | With `--fingerprint` |
-| [`org.signmedia.capture-attestation`](experiments/capture-attestation.md) | SignMedia, experimental | Through the library only |
-| `org.signmedia.smed-evidence` | SignMedia | The old manifest, in converted files |
+| [`io.github.dozer404.signmedia.chunk-lineage`](assertions/chunk-lineage-v1.md) | SignMedia | Packet proofs, in every MP4 |
+| [`io.github.dozer404.signmedia.fingerprint`](fingerprint-evaluation.md) | SignMedia | With `--fingerprint` |
+| [`io.github.dozer404.signmedia.capture-attestation`](experiments/capture-attestation.md) | SignMedia, experimental | Through the library only |
+| `io.github.dozer404.signmedia.smed-evidence` | SignMedia | The old manifest, in converted files |
 
 The custom assertions have no `.v1` in their labels, because C2PA treats version 1 as the
 unmarked default. The version is a field inside. A future incompatible version would be
 labelled `.v2`.
 
-`org.signmedia.smed-evidence` holds `version` (1), `content_hash` (hex, the signature
+`io.github.dozer404.signmedia.smed-evidence` holds `version` (1), `content_hash` (hex, the signature
 input from [SPEC.md](../SPEC.md)) and `manifest_b64` (the complete signed manifest as
 JSON, in Base64). `verify` checks its signatures and that its hashes cover the audio and
 video in the file. Old keys and names are reported as `key-signed`. They do not become

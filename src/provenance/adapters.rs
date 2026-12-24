@@ -69,7 +69,7 @@ pub fn manifest_to_asset(manifest: &SignedManifest) -> Result<Asset> {
         stated_time,
         claims: smed_claims(manifest),
         assertions: vec![Assertion {
-            label: "org.signmedia.manifest".into(),
+            label: "io.github.dozer404.signmedia.manifest".into(),
             value: serde_json::to_value(manifest)?,
         }],
         ingredients,

@@ -25,7 +25,7 @@ receipt's key from a source they trust.
 
 ```json
 {
-  "profile": "org.signmedia.pq-receipt.v1",
+  "profile": "io.github.dozer404.signmedia.pq-receipt.v1",
   "algorithm": "ML-DSA-65",
   "key_id": "<SHA-256 of the public key, hex>",
   "public_key": "<Base64>",
@@ -37,7 +37,7 @@ receipt's key from a source they trust.
 The signature is over this text, each line ending with a line feed:
 
 ```
-org.signmedia.pq-receipt.v1
+io.github.dozer404.signmedia.pq-receipt.v1
 algorithm: ML-DSA-65
 key: <key_id>
 manifest-store-sha256: <manifest_store_sha256>
@@ -74,7 +74,7 @@ rounds over 50 kB of C2PA data, on an Intel Xeon at 2.1 GHz:
 | --- | --- | --- |
 | Public key | 1,952 bytes | 65 bytes |
 | Signature | 3,309 bytes | about 71 bytes |
-| Complete receipt file | 7,304 bytes | |
+| Complete receipt file | 7,319 bytes | |
 | Sign | 0.47 ms | 0.07 ms |
 | Verify | 0.18 ms | 0.12 ms |
 

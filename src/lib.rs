@@ -30,7 +30,7 @@ pub mod zk;
 /// Custom C2PA assertions that this version can evaluate.
 pub const KNOWN_ASSERTIONS: [&str; 4] = [
     lineage::LABEL,
-    "org.signmedia.smed-evidence",
-    "org.signmedia.fingerprint",
-    "org.signmedia.capture-attestation",
+    "io.github.dozer404.signmedia.smed-evidence",
+    "io.github.dozer404.signmedia.fingerprint",
+    "io.github.dozer404.signmedia.capture-attestation",
 ];

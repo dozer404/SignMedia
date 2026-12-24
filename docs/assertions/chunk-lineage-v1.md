@@ -1,4 +1,4 @@
-# `org.signmedia.chunk-lineage`, version 1
+# `io.github.dozer404.signmedia.chunk-lineage`, version 1
 
 A C2PA custom assertion for MP4 files. It proves that every audio and video packet of a
 clip is an exact copy of a packet in its C2PA parent, and in the parent's parents,
@@ -7,8 +7,10 @@ clip is an exact copy of a packet in its C2PA parent, and in the parent's parent
 C2PA already records which file a clip was made from and who signed it. It can only say
 "this was the source". It cannot show that nothing was replaced on the way.
 
-> **Provisional name.** Whoever owns `signmedia.org` should own this label. The project
-> has not confirmed that yet, so treat the label as subject to change until it has.
+C2PA asks for labels that start with a domain name of their owner, in reverse. This one
+stands for `dozer404.github.io`, which belongs to the GitHub account that publishes
+SignMedia. The label is only a name, and no website is needed. It must not change once
+files are in use, even if the project moves.
 
 - Schema: [`schemas/chunk-lineage-v1.json`](../../schemas/chunk-lineage-v1.json)
 - Hash tree: [packet tree](../merkle-profile.md)

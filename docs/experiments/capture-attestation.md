@@ -5,7 +5,7 @@ hardware token. It was not tested with a camera, phone or physical token. Availa
 the library only. The CLI can check such statements but not make them.
 
 A device signs a statement about the media before the file gets its C2PA signature. The
-statement goes into the custom assertion `org.signmedia.capture-attestation`. Reports show
+statement goes into the custom assertion `io.github.dozer404.signmedia.capture-attestation`. Reports show
 it apart from the signer and from the author.
 
 ## Backends

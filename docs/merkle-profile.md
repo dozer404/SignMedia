@@ -1,6 +1,6 @@
 # Packet tree, version 1
 
-This is the hash tree behind [`org.signmedia.chunk-lineage`](assertions/chunk-lineage-v1.md).
+This is the hash tree behind [`io.github.dozer404.signmedia.chunk-lineage`](assertions/chunk-lineage-v1.md).
 Its name in the assertion is `blake3-rfc6962-v1`. The tree inside `.smed` files is older
 and different. [SPEC.md](../SPEC.md) describes that one, and it does not change.
 
@@ -13,7 +13,7 @@ which covers the file as a whole.
 the size given. All hashes in JSON are 64 lowercase hex digits.
 
 ```
-context = H("org.signmedia.chunk-lineage" || 0x00 || track_id:u32
+context = H("io.github.dozer404.signmedia.chunk-lineage" || 0x00 || track_id:u32
             || length of codec:u64 || codec (UTF-8) || timebase numerator:u32
             || timebase denominator:u32)
 

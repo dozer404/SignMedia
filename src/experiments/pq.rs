@@ -10,7 +10,7 @@ use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Seed, Signature, Ve
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const PROFILE: &str = "org.signmedia.pq-receipt.v1";
+pub const PROFILE: &str = "io.github.dozer404.signmedia.pq-receipt.v1";
 pub const ALGORITHM: &str = "ML-DSA-65";
 /// Name for a receipt in an archive. `archive-verify` mentions it, but cannot check it.
 pub const FILE_NAME: &str = "pq-receipt.json";
