@@ -50,6 +50,10 @@ openssl = "0.10"
 tar = { version = "0.4.47", default-features = false }
 x509-parser = "0.18"
 
+[[example]]
+name = "pq_benchmark"
+required-features = ["experimental-pq"]
+
 # Hashing and signature checks dominate the tests, so always optimize them.
 [profile.dev.package.blake3]
 opt-level = 3
