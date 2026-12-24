@@ -1,51 +1,66 @@
-requirement_id,issue,phase,requirement,status,implementation_paths,validation_command_or_test,evidence,blocker
-SM-22-T01,#22,0,Write SPEC.md for SMED v1 and v2,validated,SPEC.md,cargo test --test legacy_format_tests,SPEC.md created,none
-SM-22-T02,#22,0,Describe exact OWD/DWD JSON schemas and Ed25519 inputs,validated,SPEC.md,cargo test --test legacy_format_tests,SPEC.md created,none
-SM-22-T03,#22,0,Specify legacy leaf hashes and Merkle proof behavior,validated,SPEC.md,cargo test --test legacy_format_tests,SPEC.md created,none
-SM-22-T04,#22,0,Correct README examples and claims,validated,README.md,cargo test,README.md updated,none
-SM-22-A01,#22,0,Independent parser decodes legacy v1/v2 fixtures,validated,tests/legacy_format_tests.rs,cargo test --test legacy_format_tests,Tests passing,none
-SM-22-A02,#22,0,Golden fixtures include exact signature inputs and tables,partial,tests/legacy_format_tests.rs,cargo test --test legacy_format_tests,Fixtures are generated in the test,No golden fixture files in the repository
-SM-23-T01,#23,1,Add src/provenance/ with Asset Claim Assertion etc,validated,src/provenance/,cargo test --test provenance_validation_tests,Types created,none
-SM-23-T02,#23,1,Move signature and policy validation out of main,validated,src/provenance/validation.rs,cargo test --test provenance_validation_tests,Validation extracted,none
-SM-23-T03,#23,1,Implement legacy OWD/DWD adapters,validated,src/provenance/adapters.rs,cargo test --test provenance_validation_tests,Adapters created,none
-SM-23-T04,#23,1,Replace wasm verify_original_signature check,validated,src/wasm.rs,cargo test --test provenance_validation_tests,WASM updated,none
-SM-23-A01,#23,1,Legacy original and derivative fixtures retain signatures,validated,tests/provenance_validation_tests.rs,cargo test --test provenance_validation_tests,Tests passing,none
-SM-24-T01,#24,9,Define CaptureClaim AuthorshipClaim EditClaim PublicationClaim,validated,src/provenance/claims.rs,cargo test --test claim_semantics_tests,Claims defined,none
-SM-24-T02,#24,9,Separate cryptographic key identity from human display names,validated,src/provenance/claims.rs,cargo test --test claim_semantics_tests,Identity separated,none
-SM-24-T03,#24,9,Version authorship fingerprint encoding with explicit field boundaries,validated,src/crypto.rs,cargo test --test claim_semantics_tests,Fingerprint v2 created,none
-SM-24-A01,#24,9,Asset can carry different capture author editor publisher actors,validated,tests/claim_semantics_tests.rs,cargo test --test claim_semantics_tests,Tests passing,none
-SM-24-A02,#24,9,Field boundary collisions no longer share a fingerprint,validated,tests/claim_semantics_tests.rs,cargo test --test claim_semantics_tests,Tests passing,none
-SM-25-T01,#25,11,Specify new tree profile with domain separation,validated,docs/merkle-profile.md,cargo test --test merkle_profile_tests,Profile created,none
-SM-25-T02,#25,11,Implement MerkleTreeV2 and verify_proof_v2 with checked hash decoding,validated,src/crypto.rs,cargo test --test merkle_profile_tests,Tree v2 implemented,none
-SM-25-A01,#25,11,Truncated or malformed proof hashes are rejected,validated,tests/merkle_profile_tests.rs,cargo test --test merkle_profile_tests,Tests passing,none
-SM-26-T01,#26,2,Add c2pa crate dependency and backend module,validated,src/c2pa_backend/,cargo test --test c2pa_interop_tests,C2PA SDK integrated,none
-SM-26-T02,#26,2,Implement c2pa-sign c2pa-verify and inspect commands,validated,src/main.rs,cargo test --test c2pa_interop_tests,Commands added,none
-SM-26-A01,#26,2,Signed JPEG outputs validate in C2PA Reader,validated,tests/c2pa_interop_tests.rs,cargo test --test c2pa_interop_tests,Tests passing,none
-SM-27-T01,#27,5,Create src/trust/ and TrustAnchorConfig,validated,src/trust/,cargo test --test trust_policy_tests,Module created,none
-SM-27-T02,#27,5,Support VerificationPolicy LegacyV0 and ConfigurableV2,partial,src/trust/policy.rs,cargo test --test trust_policy_tests,Library only,SMED commands always use the TTP policy
-SM-27-A01,#27,5,Configurable policy supports optional notary co-signing,validated,tests/trust_policy_tests.rs,cargo test --test trust_policy_tests,Tests passing,none
-SM-28-T01,#28,3,Map OWD and DWD into C2PA Builder manifests,validated,src/c2pa_backend/mapping.rs,cargo test --test c2pa_lineage_tests,Mapping implemented,none
-SM-28-A01,#28,3,Original and derivative assets generate valid C2PA manifests,validated,tests/c2pa_lineage_tests.rs,cargo test --test c2pa_lineage_tests,Tests passing,none
-SM-29-T01,#29,4,Define org.signmedia.chunk-lineage.v1 custom assertion and schema,validated,docs/assertions/chunk-lineage-v1.md,cargo test --test chunk_lineage_tests,Assertion defined,none
-SM-29-T02,#29,4,Implement assertion creation and verification,validated,src/c2pa_backend/chunk_lineage.rs,cargo test --test chunk_lineage_tests,Assertion implemented,none
-SM-29-A01,#29,4,Chunk lineage assertion validates against parent root,validated,tests/chunk_lineage_tests.rs,cargo test --test chunk_lineage_tests,Tests passing,none
-SM-30-T01,#30,6,Implement RFC 3161 timestamp token imprint verification,partial,src/provenance/timestamp.rs,cargo test --test timestamp_tests,Stated imprint compared,TSA signature and certificate not validated
-SM-30-T02,#30,6,Specify capture time interval bounds protocol,validated,docs/capture-bounds.md,cargo test --test timestamp_tests,Protocol documented,none
-SM-30-A01,#30,6,Required timestamp mode fails when evidence is absent or tampered,partial,tests/timestamp_tests.rs,cargo test --test timestamp_tests,Tests passing,Depends on SM-30-T01
-SM-31-T01,#31,7,Create src/trust/status.rs and EvidenceStatus,validated,src/trust/status.rs,cargo test --test revocation_tests,Status created,none
-SM-31-T02,#31,7,Document revocation policy and transparency log design,validated,docs/revocation-policy.md,cargo test --test revocation_tests,Docs written,none
-SM-31-A01,#31,7,Historical signatures prior to revocation remain valid,validated,tests/revocation_tests.rs,cargo test --test revocation_tests,Tests passing,none
-SM-32-T01,#32,10,Implement decoded visual fingerprinting with img_hash,validated,src/fingerprint/visual.rs,cargo test --test fingerprint_tests,Fingerprint implemented,none
-SM-32-T02,#32,10,Document false match analysis and thresholds,validated,docs/fingerprint-evaluation.md,cargo test --test fingerprint_tests,Evaluation documented,none
-SM-32-A01,#32,10,Resized/recompressed version of image matches fingerprint within distance threshold,validated,tests/fingerprint_tests.rs,cargo test --test fingerprint_tests,Tests passing,none
-SM-33-T01,#33,13,Create ArchivalPackage and inventory structure,validated,src/archive/package.rs,cargo test --test archive_roundtrip_tests,Archival package implemented,none
-SM-33-T02,#33,13,Add archive pack unpack and verify commands,validated,src/main.rs,cargo test --test archive_roundtrip_tests,Archive commands added,none
-SM-33-A01,#33,13,Pack unpack returns byte-identical archived media and manifest store,validated,tests/archive_roundtrip_tests.rs,cargo test --test archive_roundtrip_tests,Tests passing,none
-SM-34-T01,#34,8,Create CaptureAttestor trait and SoftwareKeyAttestor,experimental_prototype,src/capture/attestation.rs,cargo test --test capture_attestation_tests,Trait created,none
-SM-34-T02,#34,8,Implement SimulatedHardwareAttestor and document backend matrix,experimental_prototype,src/capture/attestation.rs,cargo test --test capture_attestation_tests,Simulated attestor only,Backend matrix not written
-SM-34-A01,#34,8,Software and simulated hardware attestations verify successfully,experimental_prototype,tests/capture_attestation_tests.rs,cargo test --test capture_attestation_tests,Tests passing,none
-SM-35-T01,#35,12,Create PqArchivalReceipt and ML-DSA-65 commitment verification,experimental_simulated,src/experiments/pq.rs,cargo test --test pq_receipt_tests,PQ receipt created,none
-SM-35-T02,#35,12,Document PQ archival commitment and threat model,not_started,,cargo test --test pq_receipt_tests,None,Document not written
-SM-35-A01,#35,12,ML-DSA-65 commitment verification succeeds for valid store,experimental_simulated,tests/pq_receipt_tests.rs,cargo test --test pq_receipt_tests,Tests passing,none
-SM-36-T01,#36,14,Create conformance test suite and docs/conformance-readiness.md,partial,tests/conformance_suite_tests.rs,cargo test --test conformance_suite_tests,Local suite only,docs/conformance-readiness.md not written
-SM-36-A01,#36,14,End-to-end conformance pipeline test validates generation and verification,validated,tests/conformance_suite_tests.rs,cargo test --test conformance_suite_tests,Tests passing,none
+issue,phase,requirement,status,checked_by,remark
+#22,0,"SPEC.md covers v1 and v2, schemas, signature input and trees",done,legacy_format_tests,
+#22,0,An independent reader decodes the stored v1 and v2 samples,done,tests/conformance/reference.py; run.py,
+#22,0,"Samples hold exact signature inputs, roots, tables, times and unknown sections",done,samples_verify_and_match_the_independent_reader,"The v1 samples were assembled by hand, since no release wrote v1"
+#22,0,Malformed files have written rules,done,malformed_structures_are_refused,
+#22,0,README agrees with the code,done,cli_workflow_tests,
+#23,1,Old files keep their signatures and exact bytes,done,adapter_keeps_the_exact_signed_bytes,
+#23,1,Bad signatures fail the same way natively and in the browser build,done,wasm_and_native_reports_agree; run.py --wasm,
+#23,1,Copied metadata on other media never verifies,done,copied_metadata_does_not_verify,
+#23,1,"Reports tell untrusted, invalid, absent and unsupported apart",done,exit_codes_tell_the_results_apart,
+#23,1,Old commands still work,done,cli_tests,
+#24,9,One file can name four different people,done,four_roles_stay_apart_and_a_trusted_signer_does_not_make_them_true,
+#24,9,A trusted signer does not make names or capture trusted,done,four_roles_stay_apart_and_a_trusted_signer_does_not_make_them_true,
+#24,9,Changing a signed name is detected,done,changing_a_signed_name_is_detected,
+#24,9,Second fingerprint version has field boundaries,done,second_fingerprint_version_has_field_boundaries,Library only. Old files keep the first version
+#24,9,"People can sign for themselves, and names can be redacted",done,a_person_can_sign_for_themselves,
+#25,11,"Test vectors for 0, 1, 2, odd and other counts, tracks and times",done,published_vectors_are_reproduced,
+#25,11,"Wrong hashes, order, index, count, time and length are refused",done,every_changed_field_is_rejected; everything_in_a_leaf_and_the_shape_of_the_tree_matter,
+#25,11,Old files verify under the old rules,done,legacy_format_tests,
+#25,11,Repeated packets and node/leaf mix-ups cannot share a root,done,ambiguities_of_the_legacy_tree_are_gone,
+#25,11,Malformed lengths and huge sizes fail safely,done,malformed_structures_are_refused; conformance_suite_tests,
+#26,2,"JPEG, PNG and MP4 output validates in c2patool",done,tests/conformance/run.py,
+#26,2,"Tampering, bad signature, unknown signer, absent and unsupported differ",done,exit_codes_tell_the_results_apart; run.py,
+#26,2,"`inspect` and `verify --json` show manifests, actions and assertions",done,cli_workflow_tests,
+#26,2,"Tests run offline, and network use needs permission",done,all tests,
+#26,2,Version and format table matches the tests,done,docs/c2pa-profile.md,
+#27,5,C2PA signing needs no TTP key,done,sign_clip_clip_again_verify_archive,
+#27,5,Old files need the TTP under a policy of their own,done,legacy_policy_needs_the_ttp_key; ttp_signature_is_required_when_asked_for,
+#27,5,"Wrong pairs, chains, roles and roots are refused",done,trust_policy_tests; integrity_tests,
+#27,5,Signer and timestamp roots are separate,done,trusted_time_needs_the_tsa_root_not_the_signer_root,
+#28,3,"A, clip B, clip C have correct parents",done,clip_of_a_clip_is_proven_back_to_the_original; run.py,
+#28,3,Actions refer to ingredients in a way other tools accept,done,tests/conformance/run.py,
+#28,3,Changed or unknown parents stay visible,done,a_changed_parent_stays_visibly_broken; an_untrusted_parent_is_not_promoted_by_a_trusted_editor,
+#28,3,"Old signatures stay evidence, not certificates",done,old_smed_files_convert_and_can_then_be_clipped,
+#28,3,"Several tracks, remuxing, re-encoding, missing source",done,c2pa_lineage_tests; reencoded_version_names_its_parent_without_claiming_exact_packets,
+#29,4,Other validators accept files that contain it,done,tests/conformance/run.py,
+#29,4,Clips of clips are proven without the source media,done,nested_clip_is_proven_against_both_sources,
+#29,4,Every changed field is refused,done,every_changed_field_is_rejected; audio_moved_against_video_is_rejected,
+#29,4,Re-encoding gives no proof,done,reencoded_media_gets_no_proof,
+#29,4,Ownership of the name org.signmedia is confirmed,open,,Decision of the project owner. The documents call the name provisional
+#30,6,"Local server: right, wrong hash, wrong nonce, garbage, silent, unknown root",done,timestamp_tests,
+#30,6,"Required time fails closed, optional time is visibly absent",done,required_time_fails_closed_and_optional_time_is_visibly_absent,
+#30,6,"Stated, trusted and observed time are separate",done,timestamp_tests; time_and_status_options,
+#30,6,"Capture interval is designed, with unlinked tokens refused",done,statement_can_be_linked_to_an_earlier_timestamp,`verify` reports no interval
+#31,7,"Good, revoked, stale, unknown, offline, expired, before and after a theft",done,revocation_tests,
+#31,7,"Unreachable is never good, strict and permissive differ",done,unreadable_status_source_is_unavailable_not_good; missing_ocsp_is_unknown_and_only_strict_policy_refuses_it,
+#31,7,Forged or unauthorized records fail,done,status_records_report_every_state; forged_or_unknown_responses_do_not_count_as_good,
+#31,7,Transparency log is designed,done,docs/transparency-log-design.md,No service exists
+#32,10,Error rates are measured on a documented set,done,examples/fingerprint_evaluation.rs,"Drawn pictures, not photographs"
+#32,10,"Rotated, damaged, variable-rate and multi-track files behave predictably",done,fingerprint_tests,
+#32,10,A match never makes a file valid,done,a_similar_copy_never_becomes_valid,
+#33,13,"Unpacked files are identical, and media verifies by itself",done,round_trip_returns_identical_files,
+#33,13,Old `.smed` files can be kept inside,done,archive_bag_tests,
+#33,13,"Missing, changed, cut and duplicate files are named",done,damage_is_named_and_nothing_is_unpacked; cut_files_and_links_are_refused,
+#33,13,"Common tools can check an archive, large files are streamed",done,common_tools_can_check_an_archive; large_files_are_streamed,
+#34,8,Key file and PKCS#11 token sign and verify,experimental,capture_attestation_tests,SoftHSM only. No physical device was tested
+#34,8,"Changed content, reuse, strangers and revoked devices fail",experimental,statement_is_bound_to_content_device_and_challenge; attestation_for_other_media_or_from_a_revoked_device_is_unsupported,
+#34,8,Missing backends say so,experimental,missing_backends_say_so,"TPM, Android and Apple are planned"
+#35,12,"ML-DSA-65 receipts verify, also with OpenSSL",experimental,openssl_agrees_on_keys_and_signatures,Feature `experimental-pq`
+#35,12,"Changed data, algorithm, key and profile fail",experimental,every_change_is_rejected,
+#35,12,Everything else works without the feature,experimental,all tests,
+#36,14,CI writes a matrix of three validators with expected failures,done,tests/conformance/run.py,
+#36,14,The validators agree on all documented cases,done,tests/conformance/run.py,
+#36,14,Files made by other generators are checked,open,,
+#36,14,Readiness list names what the owner has to decide,done,docs/conformance-readiness.md,
+#36,14,C2PA accepts the product,open,,"Needs the project owner: application, contract, certificate"
