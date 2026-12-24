@@ -2,6 +2,10 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use crate::crypto::{hash_data, Hash};
 
+/// The "signature" below is an unkeyed hash that anyone can compute. The identifier
+/// says so, to keep a receipt from passing as a real ML-DSA-65 signature.
+pub const SIMULATED_ALGORITHM_ID: &str = "SIMULATED-ML-DSA-65";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PqArchivalReceipt {
     pub algorithm_id: String,
@@ -31,7 +35,7 @@ impl PqArchivalReceipt {
         let pq_sig = hex::encode(hash_data(&sig_input));
 
         Self {
-            algorithm_id: "ML-DSA-65".to_string(),
+            algorithm_id: SIMULATED_ALGORITHM_ID.to_string(),
             manifest_store_hash: store_hash,
             commitment_hash: commitment_hex,
             pq_signature: pq_sig,
@@ -40,7 +44,7 @@ impl PqArchivalReceipt {
     }
 
     pub fn verify(&self, manifest_store_bytes: &[u8]) -> Result<bool> {
-        if self.algorithm_id != "ML-DSA-65" {
+        if self.algorithm_id != SIMULATED_ALGORITHM_ID {
             return Ok(false);
         }
 

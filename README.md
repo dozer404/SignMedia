@@ -73,22 +73,26 @@ Any viewer can validate the full ancestry.
 
 ### ✔ Codec-Agnostic Compression Layer
 
-SignMedia does **not** define new audio/video transforms.
-Instead, it supports:
+SignMedia does **not** define new audio/video transforms. The provenance
+system treats media payloads as opaque binary chunks.
 
--   H.264 / H.265 / AV1
--   VP9
--   AAC / Opus / FLAC / PCM
--   (Optional) Custom experimental codecs
+| Input | Signed as | Can be clipped |
+| --- | --- | --- |
+| H.264, H.265, AAC, FLAC, Opus (in MP4/MKV/WEBM) | One track per stream | Yes |
+| Bare H.264 or AAC streams | One track | Yes, if the stream carries timing |
+| Bare H.265 streams | One track | No (no timing); sign an MP4/MKV instead |
+| Containers with any other audio/video codec (VP9, AV1, ...) | The whole file, as one opaque track | No |
+| Images and other files | The whole file, as one opaque track | No |
 
-The provenance system treats the media payloads as opaque binary chunks.
+Subtitle, data and cover-art streams are not signed. `sign` prints a warning
+when it leaves one out.
 
 ------------------------------------------------------------------------
 
 ### ✔ Cryptographic Chunking & Merkle Trees
 
-Every media file is chunked (default: 1-second GOP/audio slices), then
-hashed.
+Every media file is chunked (video at keyframes, audio about every second,
+and at most 1 MB by default), then hashed.
 Hashes become the leaves of a Merkle tree, enabling:
 
 -   Segment-level integrity checks
@@ -153,17 +157,18 @@ Defines: - Header structures
 
 ------------------------------------------------------------------------
 
-SignMedia CLI tool
+## CLI tool
 
+```
 Usage: signmedia <COMMAND>
-```bash
+
 Commands:
   gen-key          Generate a new Ed25519 keypair
   sign             Sign one or more media files and create a .smed container
   clip             Create a clip from a .smed file
   extract          Extract tracks from a .smed file into a container (MP4/MKV/WEBM)
   verify-smed      Show information and verify cryptographic integrity of a .smed file
-  verify-metadata  Verify embedded SignMedia metadata in an extracted container
+  verify-metadata  Verify that an extracted media file is the signed content it claims to be
   c2pa-sign        Sign a file and embed C2PA Content Credentials
   c2pa-verify      Verify C2PA Content Credentials in a file
   inspect          Inspect C2PA manifest store and metadata
@@ -176,81 +181,94 @@ Options:
   -h, --help  Print help
 ```
 
-SignMedia includes these CLI utilities:
+### Build
 
-## CLI usage
-
-Build the CLI:
+You need [Rust](https://rustup.rs) and [ffmpeg](https://ffmpeg.org) (`ffmpeg`
+and `ffprobe` on your `PATH`). Version 6.1 or newer is recommended: older
+versions cannot restore B-frame display times when extracting H.264.
 
 ```bash
 cargo build --release
+export PATH="$PWD/target/release:$PATH"
 ```
 
-Generate a keypair (saves private key and optionally public key, prints public key):
+### Set up keys
+
+SMED signing and clipping need two signatures: yours, and one from a Trusted
+Third Party (TTP). To try it out you can play both roles:
 
 ```bash
-cargo run -- gen-key --private key.priv --public key.pub
+signmedia gen-key --private author.priv
+signmedia gen-key --private ttp.priv --public ttp.pub
+
+cp .env.example .env
+# In .env, set SMED_TTP_PUBLIC_KEY to the contents of ttp.pub
 ```
 
-Sign a file and create a `.smed` container:
+`.env` is read from the current directory:
 
-- Inputs may be elementary streams (H.264/H.265/AAC) or common containers
-  (MP4/MKV/WEBM). Container inputs are demuxed to an elementary stream before
-  chunking so track metadata records the actual codec.
+| Variable | Needed for | Value |
+| --- | --- | --- |
+| `SMED_TTP_PRIVATE_KEY_FILE` | `sign`, `clip` | Path of the TTP private key made by `gen-key` |
+| `SMED_TTP_PRIVATE_KEY` | `sign`, `clip` | The same key as 64 hex characters, instead of a file |
+| `SMED_TTP_PUBLIC_KEY` | Everything | TTP public key in hex. A built-in default is used if unset |
+| `SMED_TTP_NAME` | `sign`, `clip` | Display name for the TTP (optional) |
 
-```bash
+Keep private keys secret and backed up. `gen-key` will not replace an existing
+key file unless you pass `--force`.
 
 ------------------------------------------------------------------------
 
 ## Example Workflow
 
-### Create a private key
-
-    gen-key --private key.priv
-
 ### Create a signed original
 
-    sign --inputs original.mp4  --key key.priv --output original.smed --author-name "Waldo" --author-role original --title "My Work"
-
-### Verify original and get metadata info
-
-    verify-smed --input original.smed
-
-### Create a clip (00:10 - 00:25)
-
-    clip --input original.smed --editor-key editor.priv --clipper-name "Editor" --output clip.smed --start 10 --end 25
-
-## Extract signed metadata playable file
-
-Extraction outputs MP4/MKV/WEBM containers. Raw container tracks can only be
-extracted to the same container extension they were originally signed with.
-
-    extract --input original.smed --output extracted.mp4
-
-## Verify extracted file's metadata
-
-    verify-metadata --input extracted.mp4
-```
-### Trusted Third Party (TTP) Setup
-
-SignMedia requires a multi-signature for all operations (Original signing and Clipping). This is handled by a Trusted Third Party (TTP) key.
-
-For this POC, the TTP public key is hardcoded. To perform signing or clipping, you must provide the TTP private key via the `SMED_TTP_PRIVATE_KEY` environment variable.
-
-You can set these in a `.env` file in the root directory:
-```
+Inputs may be elementary streams (H.264/H.265/AAC) or containers
+(MP4/MKV/WEBM), which are split into their streams before signing.
 
 ```bash
-# Hex-encoded 32-byte Ed25519 private key
-SMED_TTP_PRIVATE_KEY=0000000000000000000000000000000000000000000000000000000000000000
-
-# Hex-encoded 32-byte Ed25519 public key
-SMED_TTP_PUBLIC_KEY=92f2beb2bf58b85302ca00dab45efcbb74a3bfd8ed9a13966f8538f40c0b3e55
-
-# Display-friendly name for the Trusted Third Party
-SMED_TTP_NAME="SignMedia TTP"
+signmedia sign --inputs original.mp4 --key author.priv --output original.smed \
+  --author-name "Waldo" --title "My Work"
 ```
-(The value must be a 64-character hex-encoded string representing the 32-byte Ed25519 private key).
+
+### Verify it and show its details
+
+```bash
+signmedia verify-smed --input original.smed
+```
+
+### Create a clip (00:10 to 00:25)
+
+```bash
+signmedia gen-key --private editor.priv
+signmedia clip --input original.smed --key editor.priv --clipper-name "Editor" \
+  --output clip.smed --start-time 10 --end-time 25
+```
+
+The clip starts at the keyframe at or before the start time. `--start` and
+`--end` select by chunk number instead of seconds.
+
+### Extract a playable file
+
+```bash
+signmedia extract --input clip.smed --output clip.mp4
+```
+
+The `.smed` file is verified first, and extraction stops if that fails.
+`--allow-unverified` extracts anyway, without SignMedia metadata. A track that
+was signed as a whole file can only be extracted to its original file type.
+
+### Verify the extracted file
+
+```bash
+signmedia verify-metadata --input clip.mp4
+```
+
+This checks the signatures **and** that the audio and video are the signed
+content, so metadata copied onto another video is rejected. Re-encoding a file
+always breaks the match. Muxing also rewrites the framing of Opus audio in
+MP4 files and in clips; `extract` tells you when a copy cannot be confirmed, and the
+`.smed` file remains the proof.
 
 ------------------------------------------------------------------------
 
@@ -295,18 +313,18 @@ SMED_TTP_NAME="SignMedia TTP"
 
 SignMedia defends against:
 
--   Bitstream tampering
+-   Bitstream tampering, including reordered, removed or added chunks
 -   Metadata tampering
--   Clip forgery
--   Deepfake misattribution
--   Cropped/trimmed media being presented as unrelated content
-
-Threat model includes:
-
--   Malicious editors
--   Man-in-the-middle distributors
+-   Clip forgery, including clips that hide a cut inside their claimed range
+-   Signed metadata being copied onto different media
 -   Long-term archival corruption
--   Watermark-stripping attempts
+
+It does not:
+
+-   Prove that a key belongs to a particular person. Names are self-declared, so
+    compare the key itself with one you got from the author
+-   Recognise media whose metadata was stripped, or that was re-encoded
+-   Prove when something was made. Creation times come from the signer's clock
 
 ------------------------------------------------------------------------
 
@@ -316,7 +334,6 @@ Threat model includes:
 -   Uses **Ed25519** for signatures
 -   Uses **BLAKE3** for Merkle leaves
 -   Uses **CBOR** for compact metadata
--   Supports streaming verification for very large media files
 -   Compatible with FFmpeg for decoding
 
 ------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 use crate::crypto;
-use crate::models::{ManifestContent, SignedManifest, TrackChunkIndexEntry};
+use crate::models::{ManifestContent, SignedManifest, TrackChunkIndexEntry, TrackMetadata};
 use anyhow::{anyhow, Result};
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 pub const MAGIC: &[u8; 4] = b"SMED";
@@ -37,7 +37,16 @@ pub const SECTION_TYPE_TRACK_TABLE: u32 = 3;
 pub const SECTION_TYPE_INDEX_DATA: u32 = 4;
 pub const SECTION_TYPE_EXTRA_METADATA: u32 = 5;
 
-pub const MAX_SECTION_LENGTH: u64 = 100 * 1024 * 1024; // 100 MB max allowed section
+/// Limit for sections that are loaded into memory (manifest and tables).
+/// Track data is only seeked over, so it is bounded by the file size instead.
+pub const MAX_SECTION_LENGTH: u64 = 100 * 1024 * 1024;
+
+fn is_buffered_section(section_type: u32) -> bool {
+    matches!(
+        section_type,
+        SECTION_TYPE_MANIFEST | SECTION_TYPE_TRACK_TABLE | SECTION_TYPE_INDEX_DATA
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct TrackTableEntry {
@@ -84,7 +93,7 @@ impl SectionHeader {
         let length = reader.read_u64::<LittleEndian>()
             .map_err(|_| anyhow!("Truncated section header length for section type {}", section_type))?;
 
-        if length > MAX_SECTION_LENGTH {
+        if is_buffered_section(section_type) && length > MAX_SECTION_LENGTH {
             return Err(anyhow!("Section length {} exceeds maximum allowed limit", length));
         }
 
@@ -95,6 +104,14 @@ impl SectionHeader {
     }
 
     pub fn write<W: Write>(&self, writer: &mut W) -> Result<()> {
+        if is_buffered_section(self.section_type) && self.length > MAX_SECTION_LENGTH {
+            return Err(anyhow!(
+                "Section type {} is {} bytes, over the {} byte limit",
+                self.section_type,
+                self.length,
+                MAX_SECTION_LENGTH
+            ));
+        }
         writer.write_u32::<LittleEndian>(self.section_type)?;
         writer.write_u64::<LittleEndian>(self.length)?;
         Ok(())
@@ -199,8 +216,13 @@ impl<R: Read + Seek> SmedReader<R> {
 
     fn read_v1(mut reader: R) -> Result<Self> {
         let manifest_len = reader.read_u64::<LittleEndian>()?;
-        let mut manifest_json = vec![0u8; manifest_len as usize];
-        reader.read_exact(&mut manifest_json)?;
+        if manifest_len > MAX_SECTION_LENGTH {
+            return Err(anyhow!(
+                "Manifest length {} exceeds maximum allowed limit",
+                manifest_len
+            ));
+        }
+        let manifest_json = read_payload(&mut reader, manifest_len)?;
         let manifest: SignedManifest = serde_json::from_slice(&manifest_json)?;
 
         let data_start = reader.stream_position()?;
@@ -224,6 +246,11 @@ impl<R: Read + Seek> SmedReader<R> {
         let mut chunk_index: HashMap<u32, Vec<TrackChunkIndexEntry>> = HashMap::new();
         let mut data_start = None;
         let mut data_len = None;
+        let mut seen_sections = HashSet::new();
+
+        let start = reader.stream_position()?;
+        let file_end = reader.seek(SeekFrom::End(0))?;
+        reader.seek(SeekFrom::Start(start))?;
 
         loop {
             let header = match SectionHeader::read(&mut reader)? {
@@ -232,10 +259,23 @@ impl<R: Read + Seek> SmedReader<R> {
             };
 
             let section_start = reader.stream_position()?;
+            if header.length > file_end.saturating_sub(section_start) {
+                return Err(anyhow!(
+                    "Section type {} is truncated: {} bytes declared, {} available",
+                    header.section_type,
+                    header.length,
+                    file_end.saturating_sub(section_start)
+                ));
+            }
+            // A second copy would leave it ambiguous which one was verified.
+            let is_known = is_buffered_section(header.section_type)
+                || header.section_type == SECTION_TYPE_TRACK_DATA;
+            if is_known && !seen_sections.insert(header.section_type) {
+                return Err(anyhow!("Duplicate section type {}", header.section_type));
+            }
             match header.section_type {
                 SECTION_TYPE_MANIFEST => {
-                    let mut manifest_json = vec![0u8; header.length as usize];
-                    reader.read_exact(&mut manifest_json)?;
+                    let manifest_json = read_payload(&mut reader, header.length)?;
                     let parsed: SignedManifest = serde_json::from_slice(&manifest_json)?;
                     manifest = Some(parsed);
                 }
@@ -277,27 +317,26 @@ impl<R: Read + Seek> SmedReader<R> {
     }
 
     pub fn read_chunk(&mut self, index: u64, chunk_size: u64) -> Result<Vec<u8>> {
-        self.ensure_range(index * chunk_size, chunk_size)?;
-        self.reader
-            .seek(SeekFrom::Start(self.data_start + index * chunk_size))?;
-        let mut buffer = Vec::new();
-        let mut limited = self.reader.by_ref().take(chunk_size);
-        limited.read_to_end(&mut buffer)?;
-        Ok(buffer)
+        let offset = index
+            .checked_mul(chunk_size)
+            .ok_or_else(|| anyhow!("Invalid range"))?;
+        self.read_variable_chunk(offset, chunk_size)
     }
 
     pub fn read_variable_chunk(&mut self, offset: u64, size: u64) -> Result<Vec<u8>> {
         self.ensure_range(offset, size)?;
         self.reader
             .seek(SeekFrom::Start(self.data_start + offset))?;
-        let mut buffer = Vec::new();
-        let mut limited = self.reader.by_ref().take(size);
-        limited.read_to_end(&mut buffer)?;
-        Ok(buffer)
+        read_payload(&mut self.reader, size)
     }
 
     pub fn data_start(&self) -> u64 {
         self.data_start
+    }
+
+    /// Length in bytes of the track data section.
+    pub fn data_len(&self) -> u64 {
+        self.data_len
     }
 
     pub fn chunk_index_for_track(&self, track_id: u32) -> Option<&Vec<TrackChunkIndexEntry>> {
@@ -313,6 +352,21 @@ impl<R: Read + Seek> SmedReader<R> {
         }
         Ok(())
     }
+}
+
+/// Reads exactly `length` bytes, growing the buffer only as data arrives so a
+/// bogus length cannot trigger a huge allocation.
+fn read_payload<R: Read>(reader: &mut R, length: u64) -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    reader.by_ref().take(length).read_to_end(&mut buffer)?;
+    if buffer.len() as u64 != length {
+        return Err(anyhow!(
+            "Unexpected end of file: needed {} bytes, found {}",
+            length,
+            buffer.len()
+        ));
+    }
+    Ok(buffer)
 }
 
 fn skip_bytes<R: Read + Seek>(reader: &mut R, length: u64) -> Result<()> {
@@ -372,16 +426,14 @@ fn encode_track_table(entries: &[TrackTableEntry]) -> Result<Vec<u8>> {
 }
 
 fn decode_track_table<R: Read>(reader: &mut R, length: u64) -> Result<Vec<TrackTableEntry>> {
-    let mut payload = vec![0u8; length as usize];
-    reader.read_exact(&mut payload)?;
+    let payload = read_payload(reader, length)?;
     let mut cursor = std::io::Cursor::new(payload);
     let count = cursor.read_u32::<LittleEndian>()?;
-    let mut entries = Vec::with_capacity(count as usize);
+    let mut entries = Vec::new();
     for _ in 0..count {
         let track_id = cursor.read_u32::<LittleEndian>()?;
-        let codec_len = cursor.read_u32::<LittleEndian>()? as usize;
-        let mut codec_bytes = vec![0u8; codec_len];
-        cursor.read_exact(&mut codec_bytes)?;
+        let codec_len = cursor.read_u32::<LittleEndian>()? as u64;
+        let codec_bytes = read_payload(&mut cursor, codec_len)?;
         let codec = String::from_utf8(codec_bytes)?;
         let total_chunks = cursor.read_u64::<LittleEndian>()?;
         let chunk_size = cursor.read_u64::<LittleEndian>()?;
@@ -412,11 +464,10 @@ fn encode_chunk_table(entries: &[ChunkTableEntry]) -> Result<Vec<u8>> {
 }
 
 fn decode_chunk_table<R: Read>(reader: &mut R, length: u64) -> Result<Vec<ChunkTableEntry>> {
-    let mut payload = vec![0u8; length as usize];
-    reader.read_exact(&mut payload)?;
+    let payload = read_payload(reader, length)?;
     let mut cursor = std::io::Cursor::new(payload);
     let count = cursor.read_u64::<LittleEndian>()?;
-    let mut entries = Vec::with_capacity(count as usize);
+    let mut entries = Vec::new();
     for _ in 0..count {
         let track_id = cursor.read_u32::<LittleEndian>()?;
         let chunk_index = cursor.read_u64::<LittleEndian>()?;
@@ -441,68 +492,69 @@ fn decode_chunk_table<R: Read>(reader: &mut R, length: u64) -> Result<Vec<ChunkT
     Ok(entries)
 }
 
+/// Checks individual chunks against the Merkle roots in a manifest.
+///
+/// The manifest itself is taken as given: validate its signatures first.
 pub struct StreamingVerifier {
     manifest: SignedManifest,
-    original_root: Option<crypto::Hash>,
 }
 
 impl StreamingVerifier {
     pub fn new(manifest: SignedManifest) -> Result<Self> {
-        let tracks = match &manifest.content {
-            ManifestContent::Original(owd) => &owd.tracks,
-            ManifestContent::Derivative(dwd) => &dwd.original_owd.tracks,
-        };
-
+        let tracks = tracks_of(&manifest);
         if tracks.is_empty() {
             return Err(anyhow!("Manifest has no tracks for streaming verification"));
         }
-
-        let original_root = {
-            let root_bytes = hex::decode(&tracks[0].merkle_root)?;
-            Some(
-                root_bytes
-                    .try_into()
-                    .map_err(|_| anyhow!("Invalid root size"))?,
-            )
-        };
-
-        Ok(Self {
-            manifest,
-            original_root,
-        })
+        for track in tracks {
+            crypto::decode_hash(&track.merkle_root).ok_or_else(|| anyhow!("Invalid root size"))?;
+        }
+        Ok(Self { manifest })
     }
 
+    /// Verifies a chunk of the first track.
     pub fn verify_chunk(&self, index: u64, data: &[u8]) -> bool {
+        self.verify_track_chunk(tracks_of(&self.manifest)[0].track_id, index, data)
+    }
+
+    /// Verifies one chunk of `track_id`.
+    ///
+    /// Clips carry a proof for every chunk. Originals only carry the root, so a
+    /// single chunk of an original can be confirmed only if the track has one chunk.
+    pub fn verify_track_chunk(&self, track_id: u32, index: u64, data: &[u8]) -> bool {
+        let Some(track) = tracks_of(&self.manifest)
+            .iter()
+            .find(|track| track.track_id == track_id)
+        else {
+            return false;
+        };
+        let Some(root) = crypto::decode_hash(&track.merkle_root) else {
+            return false;
+        };
         let actual_hash = crypto::hash_data(data);
 
         match &self.manifest.content {
-            ManifestContent::Original(owd) => {
-                if owd.tracks.is_empty() {
-                    return false;
-                }
-                if let Some(root) = self.original_root {
-                    if owd.tracks[0].total_chunks == 1 {
-                        return actual_hash == root;
-                    }
-                }
-                false
+            ManifestContent::Original(_) => {
+                track.total_chunks == 1 && index == 0 && actual_hash == root
             }
-            ManifestContent::Derivative(dwd) => {
-                for mapping in &dwd.clip_mappings {
-                    for proof in &mapping.proofs {
-                        if proof.chunk_index == index {
-                            if hex::encode(actual_hash) != proof.hash {
-                                return false;
-                            }
-                            if let Some(root) = self.original_root {
-                                return crypto::verify_proof(root, proof);
-                            }
-                        }
-                    }
-                }
-                false
-            }
+            ManifestContent::Derivative(dwd) => dwd
+                .clip_mappings
+                .iter()
+                .filter(|mapping| mapping.track_id == track_id)
+                .flat_map(|mapping| &mapping.proofs)
+                .find(|proof| proof.chunk_index == index)
+                .is_some_and(|proof| {
+                    crypto::decode_hash(&proof.hash) == Some(actual_hash)
+                        && crypto::verify_proof_at(root, proof, track.total_chunks)
+                }),
         }
+    }
+}
+
+/// The original work's tracks, for both originals and clips.
+pub fn tracks_of(manifest: &SignedManifest) -> &[TrackMetadata] {
+    match &manifest.content {
+        ManifestContent::Original(owd) => &owd.tracks,
+        ManifestContent::Derivative(dwd) => &dwd.original_owd.tracks,
     }
 }
 
@@ -634,6 +686,32 @@ mod tests {
         oversized_data.write_u64::<LittleEndian>(MAX_SECTION_LENGTH + 1).unwrap();
         let reader = SmedReader::new(Cursor::new(oversized_data));
         assert!(reader.is_err());
+    }
+
+    #[test]
+    fn track_data_may_exceed_metadata_limit() -> Result<()> {
+        let mut header = Vec::new();
+        SectionHeader {
+            section_type: SECTION_TYPE_TRACK_DATA,
+            length: MAX_SECTION_LENGTH * 50,
+        }
+        .write(&mut header)?;
+        let parsed = SectionHeader::read(&mut Cursor::new(header))?.unwrap();
+        assert_eq!(parsed.length, MAX_SECTION_LENGTH * 50);
+        Ok(())
+    }
+
+    #[test]
+    fn hostile_table_counts_are_rejected() {
+        let mut table = Vec::new();
+        table.write_u64::<LittleEndian>(u64::MAX).unwrap();
+        assert!(decode_chunk_table(&mut Cursor::new(&table), 8).is_err());
+
+        let mut table = Vec::new();
+        for value in [u32::MAX, 0, u32::MAX] {
+            table.write_u32::<LittleEndian>(value).unwrap();
+        }
+        assert!(decode_track_table(&mut Cursor::new(&table), 12).is_err());
     }
 
     #[test]

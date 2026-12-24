@@ -125,3 +125,30 @@ $$\text{AuthorshipFingerprint} = \text{hex}(\text{BLAKE3}(\text{concat}(\text{au
 2. **Internal Nodes**: $\text{BLAKE3}(\text{left\_hash} \parallel \text{right\_hash})$.
 3. **Odd Leaves**: An odd node at any level is promoted to the parent level without rehashing.
 4. **Empty Roots**: An empty leaf array produces a root of 32 zero bytes (`[0u8; 32]`).
+
+---
+
+## 5. Verification Requirements
+
+A signature only counts for what it is checked against. A conforming verifier MUST reject a file unless all of the following hold.
+
+**Signatures**
+1. Every listed signature is valid, and the key of every named author (original) or the clipper (derivative) is among them.
+2. The TTP key configured by the verifier is among them.
+3. `display_name` in a signature entry is not signed. It MUST NOT be presented as verified.
+
+**Container (unsigned) data**
+1. Known sections appear at most once, and every section fits in the file. `MANIFEST`, `TRACK_TABLE` and `INDEX_DATA` are at most 100 MiB; `TRACK_DATA` has no fixed limit.
+2. Chunk sizes and PTS in `INDEX_DATA` equal the signed ones, where the manifest has them.
+3. The indexed chunks fill `TRACK_DATA` exactly, with no gaps, overlaps or extra bytes.
+4. Chunks are played in `chunk_index` order, whatever their offsets.
+
+**Merkle proofs**
+1. All hashes decode to exactly 32 bytes.
+2. Proof directions and length match `chunk_index` in a tree of `total_chunks` leaves. Without this check a valid proof can be relabelled as a different chunk.
+3. A clip mapping has exactly one proof for each chunk from `start_chunk_index` up to `end_chunk_index`, in order.
+
+**Lineage**
+1. The original author's signature covers `original_owd`, which is identical in every ancestor.
+2. The last `ancestry` entry is the direct parent, and it carries its own ancestry. Writers SHOULD store only the parent. Older files repeat all earlier ancestors as well; those entries MUST equal the parent's own `ancestry`.
+3. A clip uses only chunks that its parent contains.

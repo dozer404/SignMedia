@@ -7,7 +7,7 @@ use uuid::Uuid;
 fn test_c2pa_mapping_owd_dwd() -> anyhow::Result<()> {
     let owd = OriginalWorkDescriptor {
         work_id: Uuid::new_v4(),
-        title: "Original Media".to_string(),
+        title: "The \"Original\" \\ Media".to_string(),
         authors: vec![AuthorMetadata {
             author_id: "author_key".to_string(),
             name: "Alice".to_string(),

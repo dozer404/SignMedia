@@ -1,8 +1,8 @@
 use anyhow::{anyhow, Context, Result};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
+use std::path::Path;
 use std::process::Command;
-use uuid::Uuid;
 
 pub struct ChunkWithMeta {
     pub data: Vec<u8>,
@@ -41,8 +41,14 @@ pub fn chunk_media_tracks(
     reader: &mut impl Read,
     max_chunk_size: u64,
 ) -> Result<Vec<ChunkedTrack>> {
+    if max_chunk_size == 0 {
+        return Err(anyhow!("Chunk size must be greater than zero"));
+    }
     let mut data = Vec::new();
     reader.read_to_end(&mut data)?;
+    if data.is_empty() {
+        return Err(anyhow!("Input is empty; there is nothing to sign"));
+    }
 
     if let Some(image_type) = detect_image_type(&data) {
         return Ok(vec![ChunkedTrack {
@@ -52,28 +58,48 @@ pub fn chunk_media_tracks(
     }
 
     if let Some(container_type) = detect_container_type(&data) {
-        let streams = demux_container_streams(&data, &container_type)?;
-        let mut tracks = Vec::new();
-        for stream in streams {
-            if let Some((chunks, playback)) = chunk_media_for_codec(
-                &stream.data,
-                max_chunk_size,
-                Some(container_type.clone()),
-                &stream.codec_name,
-            ) {
-                tracks.push(ChunkedTrack { chunks, playback });
-            }
+        let demuxed = demux_container_streams(&data, &container_type)?;
+        for skipped in &demuxed.skipped {
+            eprintln!("Warning: {} will not be signed.", skipped);
         }
-        if !tracks.is_empty() {
-            return Ok(tracks);
+        // Signing only some of the audio/video would silently drop the rest of the
+        // work, so such a container is signed whole, as opaque bytes, instead.
+        if !demuxed.unsupported.is_empty() || demuxed.streams.is_empty() {
+            eprintln!(
+                "Warning: {} cannot be signed as separate tracks. The whole .{} file will be \
+                 signed as one opaque track: it can be verified and extracted, but not clipped.",
+                if demuxed.unsupported.is_empty() {
+                    "this container".to_string()
+                } else {
+                    demuxed.unsupported.join(", ")
+                },
+                container_type
+            );
+            return Ok(vec![ChunkedTrack {
+                chunks: fallback_chunking(&data, max_chunk_size),
+                playback: raw_track_info(Some(container_type)),
+            }]);
         }
-        return Ok(vec![ChunkedTrack {
-            chunks: fallback_chunking(&data, max_chunk_size),
-            playback: raw_track_info(Some(container_type)),
-        }]);
+        return Ok(demuxed
+            .streams
+            .iter()
+            .map(|stream| {
+                let (chunks, mut playback) =
+                    chunk_demuxed_stream(stream, max_chunk_size, &container_type);
+                playback.width = playback.width.or(stream.width);
+                playback.height = playback.height.or(stream.height);
+                if playback.timebase_num.is_none() || playback.timebase_den.is_none() {
+                    if let Some((num, den)) = stream.frame_duration {
+                        playback.timebase_num = Some(num);
+                        playback.timebase_den = Some(den);
+                    }
+                }
+                ChunkedTrack { chunks, playback }
+            })
+            .collect());
     }
 
-    if let Some((chunks, playback)) = chunk_media_from_bytes(&data, max_chunk_size, None) {
+    if let Some((chunks, playback)) = chunk_elementary_stream(&data, max_chunk_size) {
         return Ok(vec![ChunkedTrack { chunks, playback }]);
     }
 
@@ -81,6 +107,19 @@ pub fn chunk_media_tracks(
         chunks: fallback_chunking(&data, max_chunk_size),
         playback: raw_track_info(None),
     }])
+}
+
+/// True if the chunks, joined in order, are exactly `data`. Every chunker must
+/// satisfy this: a byte outside the chunks would be neither stored nor signed.
+fn chunks_cover(data: &[u8], chunks: &[ChunkWithMeta]) -> bool {
+    let mut rest = data;
+    chunks.iter().all(|chunk| match rest.strip_prefix(chunk.data.as_slice()) {
+        Some(tail) => {
+            rest = tail;
+            true
+        }
+        None => false,
+    }) && rest.is_empty()
 }
 
 fn raw_track_info(container_type: Option<String>) -> TrackPlaybackInfo {
@@ -97,7 +136,56 @@ fn raw_track_info(container_type: Option<String>) -> TrackPlaybackInfo {
     }
 }
 
-fn chunk_media_from_bytes(
+/// Chunks a bare elementary stream of unknown type.
+fn chunk_elementary_stream(
+    data: &[u8],
+    max_chunk_size: u64,
+) -> Option<(Vec<ChunkWithMeta>, TrackPlaybackInfo)> {
+    chunk_aac(data, max_chunk_size, None)
+        // Start codes also occur by chance in arbitrary binary data, so also
+        // require the parameter sets that a real stream carries.
+        .or_else(|| {
+            chunk_annexb(data, max_chunk_size, None, None)
+                .filter(|(_, playback)| playback.codec_extradata.is_some())
+        })
+        .filter(|(chunks, _)| chunks_cover(data, chunks))
+}
+
+/// Chunks a demuxed stream whose codec is already known.
+fn chunk_demuxed_stream(
+    stream: &DemuxedStream,
+    max_chunk_size: u64,
+    container_type: &str,
+) -> (Vec<ChunkWithMeta>, TrackPlaybackInfo) {
+    let data = &stream.data;
+    let container = Some(container_type.to_string());
+    let codec = normalize_codec(&stream.codec_name);
+    let parsed = match codec.as_str() {
+        "aac" => chunk_aac(data, max_chunk_size, container.clone()),
+        "h264" => chunk_annexb(data, max_chunk_size, container.clone(), Some(AnnexbCodec::H264)),
+        "h265" => chunk_annexb(data, max_chunk_size, container.clone(), Some(AnnexbCodec::H265)),
+        "opus" => chunk_ogg_opus(data, max_chunk_size, container.clone()),
+        "flac" => chunk_flac_from_bytes(data, max_chunk_size, container.clone()),
+        _ => None,
+    };
+    parsed
+        .filter(|(chunks, _)| chunks_cover(data, chunks))
+        .unwrap_or_else(|| {
+            let mut playback = raw_track_info(container);
+            playback.codec = codec;
+            (fallback_chunking(data, max_chunk_size), playback)
+        })
+}
+
+/// Lowercases a codec name and folds "hevc" into "h265".
+pub fn normalize_codec(codec: &str) -> String {
+    match codec.to_ascii_lowercase().as_str() {
+        "hevc" => "h265".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn chunk_aac(
     data: &[u8],
     max_chunk_size: u64,
     container_type: Option<String>,
@@ -132,7 +220,16 @@ fn chunk_media_from_bytes(
             },
         ));
     }
-    if let Some(info) = parse_annexb_nals(data) {
+    None
+}
+
+fn chunk_annexb(
+    data: &[u8],
+    max_chunk_size: u64,
+    container_type: Option<String>,
+    codec: Option<AnnexbCodec>,
+) -> Option<(Vec<ChunkWithMeta>, TrackPlaybackInfo)> {
+    if let Some(info) = parse_annexb_nals_as(data, codec) {
         let chunks = group_nals(data, &info.nals, max_chunk_size);
         let codec = match info.codec {
             AnnexbCodec::H264 => "h264",
@@ -154,80 +251,6 @@ fn chunk_media_from_bytes(
         ));
     }
     None
-}
-
-fn chunk_media_for_codec(
-    data: &[u8],
-    max_chunk_size: u64,
-    container_type: Option<String>,
-    codec_name: &str,
-) -> Option<(Vec<ChunkWithMeta>, TrackPlaybackInfo)> {
-    let normalized = codec_name.to_ascii_lowercase();
-    match normalized.as_str() {
-        "opus" => {
-            if let Some(result) = chunk_ogg_opus(data, max_chunk_size, container_type.clone()) {
-                return Some(result);
-            }
-            Some((
-                fallback_chunking(data, max_chunk_size),
-                TrackPlaybackInfo {
-                    codec: normalized,
-                    container_type,
-                    codec_extradata: None,
-                    width: None,
-                    height: None,
-                    sample_rate: None,
-                    channels: None,
-                    timebase_num: None,
-                    timebase_den: None,
-                },
-            ))
-        }
-        "flac" => {
-            if let Some(result) = chunk_flac_from_bytes(data, max_chunk_size, container_type.clone())
-            {
-                return Some(result);
-            }
-            Some((
-                fallback_chunking(data, max_chunk_size),
-                TrackPlaybackInfo {
-                    codec: normalized,
-                    container_type,
-                    codec_extradata: None,
-                    width: None,
-                    height: None,
-                    sample_rate: None,
-                    channels: None,
-                    timebase_num: None,
-                    timebase_den: None,
-                },
-            ))
-        }
-        _ => {
-            if let Some(result) =
-                chunk_media_from_bytes(data, max_chunk_size, container_type.clone())
-            {
-                return Some(result);
-            }
-            if matches!(normalized.as_str(), "aac" | "h264" | "h265" | "hevc") {
-                return Some((
-                    fallback_chunking(data, max_chunk_size),
-                    TrackPlaybackInfo {
-                        codec: normalized,
-                        container_type,
-                        codec_extradata: None,
-                        width: None,
-                        height: None,
-                        sample_rate: None,
-                        channels: None,
-                        timebase_num: None,
-                        timebase_den: None,
-                    },
-                ));
-            }
-            None
-        }
-    }
 }
 
 fn detect_image_type(data: &[u8]) -> Option<String> {
@@ -304,108 +327,177 @@ fn detect_container_type(data: &[u8]) -> Option<String> {
     None
 }
 
-struct DemuxedStream {
+pub struct DemuxedStream {
     pub codec_name: String,
     pub data: Vec<u8>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Frame duration in seconds as a (num, den) fraction, for video.
+    pub frame_duration: Option<(u32, u32)>,
 }
 
-fn demux_container_streams(data: &[u8], container_type: &str) -> Result<Vec<DemuxedStream>> {
-    let temp_dir = std::env::temp_dir().join(format!("smed-demux-{}", Uuid::new_v4()));
-    fs::create_dir_all(&temp_dir).context("Failed to create temp directory")?;
-    let input_path = temp_dir.join(format!("input.{}", container_type));
-    let mut file = fs::File::create(&input_path).context("Failed to create temp input file")?;
-    file.write_all(data)
-        .context("Failed to write temp input file")?;
-    drop(file);
+pub struct DemuxedContainer {
+    pub streams: Vec<DemuxedStream>,
+    /// Audio/video streams in codecs that cannot be split out.
+    pub unsupported: Vec<String>,
+    /// Streams that are not part of the audio/video essence.
+    pub skipped: Vec<String>,
+}
 
+fn demux_container_streams(data: &[u8], container_type: &str) -> Result<DemuxedContainer> {
+    let temp_dir = tempfile::tempdir().context("Failed to create temp directory")?;
+    let input_path = temp_dir.path().join(format!("input.{}", container_type));
+    fs::write(&input_path, data).context("Failed to write temp input file")?;
+    demux_file(&input_path, false)
+}
+
+/// Demuxes a file made by `extract`, recovering the exact bytes that were signed
+/// wherever muxing is reversible.
+pub fn demux_extracted_file(path: &Path) -> Result<DemuxedContainer> {
+    demux_file(path, true)
+}
+
+/// Parses an ffprobe rate such as "30000/1001" into a frame duration.
+fn frame_duration_from_rate(rate: &str) -> Option<(u32, u32)> {
+    let (frames, seconds) = rate.split_once('/')?;
+    let (frames, seconds) = (frames.parse::<u32>().ok()?, seconds.parse::<u32>().ok()?);
+    (frames > 0 && seconds > 0).then_some((seconds, frames))
+}
+
+fn demux_file(input_path: &Path, is_extracted: bool) -> Result<DemuxedContainer> {
+    #[derive(serde::Deserialize, Default)]
+    struct FfprobeDisposition {
+        #[serde(default)]
+        attached_pic: u8,
+    }
     #[derive(serde::Deserialize)]
     struct FfprobeStream {
-        index: Option<u32>,
+        index: u32,
         codec_name: Option<String>,
         codec_type: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+        avg_frame_rate: Option<String>,
+        #[serde(default)]
+        disposition: FfprobeDisposition,
     }
     #[derive(serde::Deserialize)]
     struct FfprobeOutput {
-        streams: Option<Vec<FfprobeStream>>,
+        #[serde(default)]
+        streams: Vec<FfprobeStream>,
     }
 
     let probe = Command::new("ffprobe")
-        .args(["-v", "quiet", "-print_format", "json", "-show_streams"])
-        .arg(&input_path)
+        .args(["-v", "error", "-print_format", "json", "-show_streams"])
+        .arg(input_path)
         .output()
-        .context("Failed to invoke ffprobe for demux")?;
-
+        .context("Failed to invoke ffprobe for demux (is ffmpeg installed?)")?;
     if !probe.status.success() {
-        let _ = fs::remove_file(&input_path);
-        let _ = fs::remove_dir(&temp_dir);
-        return Err(anyhow!("ffprobe failed with status {}", probe.status));
+        return Err(anyhow!(
+            "ffprobe could not read the media: {}",
+            String::from_utf8_lossy(&probe.stderr).trim()
+        ));
     }
-
-    let parsed: FfprobeOutput =
+    let mut parsed: FfprobeOutput =
         serde_json::from_slice(&probe.stdout).context("Failed to parse ffprobe JSON")?;
-    let mut streams: Vec<(u32, String)> = parsed
-        .streams
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|stream| {
-            let index = stream.index?;
-            let codec_name = stream.codec_name?.to_ascii_lowercase();
-            let codec_type = stream.codec_type.unwrap_or_default();
-            if codec_type != "video" && codec_type != "audio" {
-                return None;
-            }
-            if demux_stream_params(&codec_name).is_none() {
-                return None;
-            }
-            Some((index, codec_name))
-        })
-        .collect();
-    streams.sort_by_key(|(index, _)| *index);
+    parsed.streams.sort_by_key(|stream| stream.index);
 
-    let mut outputs = Vec::new();
-    let mut output_paths = Vec::new();
-    for (index, codec_name) in streams {
-        let Some((codec, format, bitstream_filter)) = demux_stream_params(&codec_name) else {
+    let temp_dir = tempfile::tempdir().context("Failed to create temp directory")?;
+    let mut result = DemuxedContainer {
+        streams: Vec::new(),
+        unsupported: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for stream in parsed.streams {
+        let codec_name = stream.codec_name.unwrap_or_default().to_ascii_lowercase();
+        let codec_type = stream.codec_type.unwrap_or_default();
+        let label = format!(
+            "{} stream {} ({})",
+            codec_type,
+            stream.index,
+            if codec_name.is_empty() { "unknown codec" } else { &codec_name }
+        );
+        if !matches!(codec_type.as_str(), "video" | "audio") || stream.disposition.attached_pic != 0
+        {
+            result.skipped.push(label);
+            continue;
+        }
+        let Some((codec, mut format, mut bitstream_filter)) = demux_stream_params(&codec_name)
+        else {
+            result.unsupported.push(label);
             continue;
         };
-        let output_path = temp_dir.join(format!("stream-{}-{}.bin", index, codec));
+        // ffmpeg's HEVC Annex B filter inserts parameter sets again on every pass.
+        // Take the length-prefixed NAL units as stored and convert them here.
+        let raw_hevc = is_extracted && codec == "h265";
+        if raw_hevc {
+            format = "data";
+            bitstream_filter = None;
+        }
+
+        let output_path = temp_dir
+            .path()
+            .join(format!("stream-{}-{}.bin", stream.index, codec));
         let mut command = Command::new("ffmpeg");
-        command.arg("-y");
-        command.arg("-i").arg(&input_path);
-        command.arg("-map").arg(format!("0:{}", index));
-        command.arg("-c").arg("copy");
+        command.args(["-v", "error", "-nostdin", "-y", "-i"]);
+        command.arg(input_path);
+        command.arg("-map").arg(format!("0:{}", stream.index));
+        // Keep the Ogg/FLAC wrapper free of random serials and copied tags so the
+        // same packets always demux to the same bytes.
+        command.args(["-c", "copy", "-map_metadata", "-1", "-fflags", "+bitexact"]);
         if let Some(filter) = bitstream_filter {
             command.arg("-bsf:v").arg(filter);
         }
         command.arg("-f").arg(format).arg(&output_path);
-
-        let status = command
-            .status()
+        let output = command
+            .output()
             .context("Failed to invoke ffmpeg for demux")?;
-        if !status.success() {
-            let _ = fs::remove_file(&input_path);
-            for path in output_paths {
-                let _ = fs::remove_file(path);
-            }
-            let _ = fs::remove_dir(&temp_dir);
-            return Err(anyhow!("ffmpeg demux failed with status {}", status));
+        if !output.status.success() {
+            return Err(anyhow!(
+                "ffmpeg failed to demux {}: {}",
+                label,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
         }
 
-        let demuxed = fs::read(&output_path).context("Failed to read demuxed stream data")?;
-        outputs.push(DemuxedStream {
+        let mut data = fs::read(&output_path).context("Failed to read demuxed stream data")?;
+        if raw_hevc {
+            if let Some(annexb) = length_prefixed_to_annexb(&data) {
+                data = annexb;
+            }
+        }
+        result.streams.push(DemuxedStream {
             codec_name,
-            data: demuxed,
+            data,
+            width: stream.width,
+            height: stream.height,
+            frame_duration: stream
+                .avg_frame_rate
+                .as_deref()
+                .filter(|_| codec_type == "video")
+                .and_then(frame_duration_from_rate),
         });
-        output_paths.push(output_path);
     }
+    Ok(result)
+}
 
-    let _ = fs::remove_file(&input_path);
-    for path in output_paths {
-        let _ = fs::remove_file(path);
+/// Rewrites 4-byte length-prefixed NAL units with 4-byte start codes.
+fn length_prefixed_to_annexb(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut rest = data;
+    while !rest.is_empty() {
+        let (length, tail) = rest.split_first_chunk::<4>()?;
+        let length = u32::from_be_bytes(*length) as usize;
+        let mut nal = tail.get(..length)?;
+        // A NAL unit never ends in a zero byte; muxers can leave padding there.
+        while let Some((0, head)) = nal.split_last() {
+            nal = head;
+        }
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(nal);
+        rest = &tail[length..];
     }
-    let _ = fs::remove_dir(&temp_dir);
-
-    Ok(outputs)
+    Some(out)
 }
 
 fn demux_stream_params(
@@ -441,7 +533,8 @@ pub fn parse_adts_frames(data: &[u8]) -> Option<AdtsParseInfo> {
     let mut channel_config = None;
     let mut audio_object_type = None;
     while offset + 7 <= data.len() {
-        if data[offset] != 0xFF || (data[offset + 1] & 0xF0) != 0xF0 {
+        // Sync word plus the layer bits, which are always 0 for AAC (unlike MP3).
+        if data[offset] != 0xFF || (data[offset + 1] & 0xF6) != 0xF0 {
             return None;
         }
         let protection_absent = data[offset + 1] & 0x01;
@@ -675,8 +768,13 @@ fn chunk_ogg_opus(
     }
     let mut frames = Vec::with_capacity(pages.len());
     let mut prev_granule = None;
+    let mut header_end = 0usize;
     let mut pts_samples = 0u64;
     for page in pages {
+        // The leading pages up to the first with audio are OpusHead and OpusTags.
+        if page.granule_pos == Some(0) && header_end == page.start {
+            header_end = page.start + page.len;
+        }
         let duration_samples = match (page.granule_pos, prev_granule) {
             (Some(current), Some(prev)) if current >= prev => current - prev,
             _ => 0,
@@ -700,7 +798,8 @@ fn chunk_ogg_opus(
         TrackPlaybackInfo {
             codec: "opus".to_string(),
             container_type,
-            codec_extradata: None,
+            // Decoders need this header, which clips of later chunks do not contain.
+            codec_extradata: Some(data[..header_end].to_vec()).filter(|h| !h.is_empty()),
             width: None,
             height: None,
             sample_rate: Some(sample_rate),
@@ -985,7 +1084,8 @@ fn chunk_flac_from_bytes(
         TrackPlaybackInfo {
             codec: "flac".to_string(),
             container_type,
-            codec_extradata: None,
+            // Decoders need this header, which clips of later chunks do not contain.
+            codec_extradata: Some(data[..info.metadata_end].to_vec()),
             width: None,
             height: None,
             sample_rate: Some(info.sample_rate),
@@ -1000,9 +1100,13 @@ pub struct AnnexbNal {
     pub start: usize,
     pub end: usize,
     pub is_idr: bool,
+    /// First NAL unit of an access unit that holds a keyframe, including any
+    /// parameter sets in front of the picture itself.
+    pub starts_keyframe: bool,
     pub pts: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnexbCodec {
     H264,
     H265,
@@ -1018,10 +1122,8 @@ pub struct AnnexbParseInfo {
     pub timebase_den: Option<u32>,
 }
 
-pub fn parse_annexb_nals(data: &[u8]) -> Option<AnnexbParseInfo> {
-    if looks_like_isobmff(data) {
-        return None;
-    }
+/// Finds Annex B start codes as (offset, length) pairs.
+fn find_start_codes(data: &[u8]) -> Vec<(usize, usize)> {
     let mut starts = Vec::new();
     let mut i = 0usize;
     while i + 3 <= data.len() {
@@ -1042,9 +1144,122 @@ pub fn parse_annexb_nals(data: &[u8]) -> Option<AnnexbParseInfo> {
         }
         i += 1;
     }
+    starts
+}
+
+/// The NAL units in an Annex B stream, without start codes or zero padding.
+pub fn split_nal_units(data: &[u8]) -> Vec<&[u8]> {
+    let starts = find_start_codes(data);
+    let ends = starts.iter().skip(1).map(|(start, _)| *start);
+    starts
+        .iter()
+        .zip(ends.chain([data.len()]))
+        .map(|((start, code_len), end)| {
+            let mut nal = &data[start + code_len..end];
+            while let Some((0, head)) = nal.split_last() {
+                nal = head;
+            }
+            nal
+        })
+        .collect()
+}
+
+/// What a NAL unit means for splitting the stream into pictures.
+struct NalKind {
+    nal_type: u8,
+    /// Carries coded picture data.
+    is_vcl: bool,
+    /// First slice of a new picture. Later slices belong to the same picture.
+    starts_picture: bool,
+    is_keyframe: bool,
+    /// Non-picture unit that precedes the picture it belongs to.
+    is_prefix: bool,
+}
+
+fn classify_nal(codec: AnnexbCodec, nal: &[u8]) -> Option<NalKind> {
+    let first = *nal.first()?;
+    // Both codecs put a "first slice" marker in the first bit after the NAL header:
+    // first_mb_in_slice == 0 in H.264, first_slice_segment_in_pic_flag in H.265.
+    let first_slice = |header_len: usize| nal.get(header_len).is_some_and(|b| b & 0x80 != 0);
+    Some(match codec {
+        AnnexbCodec::H264 => {
+            let nal_type = first & 0x1F;
+            NalKind {
+                nal_type,
+                is_vcl: (1..=5).contains(&nal_type),
+                starts_picture: matches!(nal_type, 1 | 2 | 5) && first_slice(1),
+                is_keyframe: nal_type == 5,
+                is_prefix: matches!(nal_type, 6..=9 | 14..=18),
+            }
+        }
+        AnnexbCodec::H265 => {
+            let nal_type = (first & 0x7E) >> 1;
+            NalKind {
+                nal_type,
+                is_vcl: nal_type <= 31,
+                starts_picture: nal_type <= 31 && first_slice(2),
+                // Every random access picture (BLA, IDR, CRA). Encoders such as x265
+                // use CRA for all keyframes after the first by default.
+                is_keyframe: (16..=21).contains(&nal_type),
+                is_prefix: matches!(nal_type, 32..=35 | 39 | 41..=44 | 48..=55),
+            }
+        }
+    })
+}
+
+/// True if decoding can start at this chunk: its first picture is a keyframe.
+pub fn starts_with_keyframe(data: &[u8], codec: &str) -> bool {
+    let codec = match normalize_codec(codec).as_str() {
+        "h264" => AnnexbCodec::H264,
+        "h265" => AnnexbCodec::H265,
+        _ => return true,
+    };
+    find_start_codes(data)
+        .into_iter()
+        .filter_map(|(start, code_len)| classify_nal(codec, &data[start + code_len..]))
+        .find(|kind| kind.is_vcl)
+        .is_some_and(|kind| kind.is_keyframe && kind.starts_picture)
+}
+
+/// True if a decoder starting at `chunk` still needs `setup` in front of it.
+pub fn needs_setup_data(chunk: &[u8], codec: &str, setup: &[u8]) -> bool {
+    let codec = match normalize_codec(codec).as_str() {
+        "h264" => AnnexbCodec::H264,
+        "h265" => AnnexbCodec::H265,
+        "opus" | "flac" => return !chunk.starts_with(setup),
+        _ => return false,
+    };
+    let sps_type = match codec {
+        AnnexbCodec::H264 => 7,
+        AnnexbCodec::H265 => 33,
+    };
+    // Parameter sets may follow other units, but must precede the first picture.
+    !split_nal_units(chunk)
+        .into_iter()
+        .filter_map(|nal| classify_nal(codec, nal))
+        .take_while(|kind| !kind.is_vcl)
+        .any(|kind| kind.nal_type == sps_type)
+}
+
+pub fn parse_annexb_nals(data: &[u8]) -> Option<AnnexbParseInfo> {
+    parse_annexb_nals_as(data, None)
+}
+
+/// Parses an Annex B stream, detecting the codec if it is not given.
+pub fn parse_annexb_nals_as(data: &[u8], codec: Option<AnnexbCodec>) -> Option<AnnexbParseInfo> {
+    if looks_like_isobmff(data) {
+        return None;
+    }
+    let mut starts = find_start_codes(data);
     if starts.len() < 2 {
         return None;
     }
+    // Zero padding may precede the first start code; keep it with the first NAL.
+    let (first_start, first_len) = starts[0];
+    if data[..first_start].iter().any(|b| *b != 0) {
+        return None;
+    }
+    starts[0] = (0, first_start + first_len);
 
     // Try to detect codec by looking at first few NALs
     let mut h264_score = 0;
@@ -1066,17 +1281,19 @@ pub fn parse_annexb_nals(data: &[u8]) -> Option<AnnexbParseInfo> {
         }
     }
 
-    let codec = if h265_score > h264_score {
+    let codec = codec.unwrap_or(if h265_score > h264_score {
         AnnexbCodec::H265
     } else {
         AnnexbCodec::H264
-    };
+    });
 
-    let mut nals = Vec::new();
+    let mut nals: Vec<AnnexbNal> = Vec::new();
     let mut sps = None;
     let mut pps = None;
     let mut vps = None; // For H.265
-    let mut current_pts = 0i64;
+    let mut next_picture = 0i64;
+    // Index of the first prefix NAL seen since the last picture data.
+    let mut prefix_start: Option<usize> = None;
     for idx in 0..starts.len() {
         let (start, code_len) = starts[idx];
         let end = if idx + 1 < starts.len() {
@@ -1084,38 +1301,39 @@ pub fn parse_annexb_nals(data: &[u8]) -> Option<AnnexbParseInfo> {
         } else {
             data.len()
         };
-        if start + code_len >= end {
+        let Some(kind) = classify_nal(codec, &data[start + code_len..end]) else {
+            // Empty unit: keep its bytes with the previous one.
+            match nals.last_mut() {
+                Some(previous) => previous.end = end,
+                None => return None,
+            }
             continue;
-        }
-
-        let first_byte = data[start + code_len];
-        let (is_idr, is_vcl, nal_type) = match codec {
-            AnnexbCodec::H264 => {
-                let nt = first_byte & 0x1F;
-                (nt == 5, (1..=5).contains(&nt), nt)
-            }
-            AnnexbCodec::H265 => {
-                let nt = (first_byte & 0x7E) >> 1;
-                (nt == 19 || nt == 20, (0..=31).contains(&nt), nt)
-            }
         };
+        let nal_type = kind.nal_type;
 
-        if is_vcl {
-            let pts = current_pts;
-            current_pts = current_pts.saturating_add(1);
-            nals.push(AnnexbNal {
-                start,
-                end,
-                is_idr,
-                pts: Some(pts),
-            });
-        } else {
-            nals.push(AnnexbNal {
-                start,
-                end,
-                is_idr,
-                pts: Some(current_pts),
-            });
+        let mut pts = next_picture;
+        if kind.starts_picture {
+            next_picture = next_picture.saturating_add(1);
+        } else if kind.is_vcl {
+            pts = next_picture.saturating_sub(1).max(0);
+        }
+        let starts_keyframe = kind.is_keyframe && kind.starts_picture;
+        if starts_keyframe {
+            if let Some(first) = prefix_start {
+                nals[first].starts_keyframe = true;
+            }
+        }
+        nals.push(AnnexbNal {
+            start,
+            end,
+            is_idr: kind.is_keyframe,
+            starts_keyframe: starts_keyframe && prefix_start.is_none(),
+            pts: Some(pts),
+        });
+        if kind.is_vcl {
+            prefix_start = None;
+        } else if kind.is_prefix {
+            prefix_start.get_or_insert(nals.len() - 1);
         }
 
         match codec {
@@ -1251,7 +1469,7 @@ pub fn group_nals(data: &[u8], nals: &[AnnexbNal], max_chunk_size: u64) -> Vec<C
     let mut current_pts = None;
     for nal in nals {
         let nal_len = nal.end - nal.start;
-        if nal.is_idr && !current.is_empty() {
+        if nal.starts_keyframe && !current.is_empty() {
             chunks.push(ChunkWithMeta {
                 data: std::mem::take(&mut current),
                 pts: current_pts.take(),
@@ -1386,10 +1604,12 @@ pub fn parse_h264_sps_dimensions(sps: &[u8]) -> Option<(u32, u32)> {
         frame_crop_top = reader.read_ue()?;
         frame_crop_bottom = reader.read_ue()?;
     }
-    let width = (pic_width_in_mbs_minus1 + 1) * 16;
-    let mut height = (pic_height_in_map_units_minus1 + 1) * 16;
+    let width = pic_width_in_mbs_minus1.checked_add(1)?.checked_mul(16)?;
+    let mut height = pic_height_in_map_units_minus1
+        .checked_add(1)?
+        .checked_mul(16)?;
     if frame_mbs_only_flag == 0 {
-        height *= 2;
+        height = height.checked_mul(2)?;
     }
     let crop_unit_x = match chroma_format_idc {
         0 | 3 => 1,
@@ -1399,8 +1619,8 @@ pub fn parse_h264_sps_dimensions(sps: &[u8]) -> Option<(u32, u32)> {
         0 | 3 => 2 - frame_mbs_only_flag,
         _ => 2 * (2 - frame_mbs_only_flag),
     };
-    let width = width.saturating_sub((frame_crop_left + frame_crop_right) * crop_unit_x);
-    let height = height.saturating_sub((frame_crop_top + frame_crop_bottom) * crop_unit_y);
+    let width = width.saturating_sub(frame_crop_left.checked_add(frame_crop_right)?.checked_mul(crop_unit_x)?);
+    let height = height.saturating_sub(frame_crop_top.checked_add(frame_crop_bottom)?.checked_mul(crop_unit_y)?);
     Some((width, height))
 }
 
@@ -1561,6 +1781,9 @@ impl<'a> BitReader<'a> {
         let mut zeros = 0usize;
         while self.read_bit()? == 0 {
             zeros += 1;
+            if zeros > 31 {
+                return None; // Longer codes do not fit in 32 bits
+            }
         }
         let mut value = 0u32;
         if zeros > 0 {
@@ -1570,9 +1793,9 @@ impl<'a> BitReader<'a> {
     }
 
     pub fn read_se(&mut self) -> Option<i32> {
-        let code_num = self.read_ue()? as i32;
+        let code_num = self.read_ue()? as i64;
         let sign = if code_num % 2 == 0 { -1 } else { 1 };
-        Some(((code_num + 1) / 2) * sign)
+        i32::try_from(((code_num + 1) / 2) * sign).ok()
     }
 }
 
@@ -1582,7 +1805,7 @@ pub fn skip_scaling_list(reader: &mut BitReader<'_>, size: usize) -> Option<()> 
     for _ in 0..size {
         if next_scale != 0 {
             let delta_scale = reader.read_se()?;
-            next_scale = (last_scale + delta_scale + 256) % 256;
+            next_scale = last_scale.wrapping_add(delta_scale).rem_euclid(256);
         }
         last_scale = if next_scale == 0 {
             last_scale
@@ -1596,9 +1819,9 @@ pub fn skip_scaling_list(reader: &mut BitReader<'_>, size: usize) -> Option<()> 
 pub fn fallback_chunking(data: &[u8], max_chunk_size: u64) -> Vec<ChunkWithMeta> {
     let mut chunks = Vec::new();
     let mut offset = 0usize;
-    let chunk_size = max_chunk_size as usize;
+    let chunk_size = usize::try_from(max_chunk_size).unwrap_or(usize::MAX).max(1);
     while offset < data.len() {
-        let end = (offset + chunk_size).min(data.len());
+        let end = offset.saturating_add(chunk_size).min(data.len());
         chunks.push(ChunkWithMeta {
             data: data[offset..end].to_vec(),
             pts: None,
@@ -1614,7 +1837,8 @@ pub fn codec_to_ffmpeg_format(codec: &str) -> Option<&'static str> {
         "h265" | "hevc" => Some("hevc"),
         // Use the raw AAC demuxer name for ffmpeg input; some builds don't expose "adts".
         "aac" => Some("aac"),
-        "opus" => Some("opus"),
+        // Opus is stored in Ogg pages; "opus" is only a muxer name in ffmpeg.
+        "opus" => Some("ogg"),
         "flac" => Some("flac"),
         "raw" => Some("data"),
         _ => None,
@@ -1638,5 +1862,87 @@ mod tests {
         assert!(matches!(info.codec, AnnexbCodec::H265));
         assert_eq!(info.nals.len(), 3);
         assert!(info.nals[2].is_idr);
+    }
+
+    /// H.264 stream where each picture is split into `slices` slices, with a
+    /// keyframe (preceded by SPS and PPS) every `gop` pictures.
+    fn h264_stream(pictures: usize, slices: usize, gop: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        for picture in 0..pictures {
+            let keyframe = picture % gop == 0;
+            if keyframe {
+                data.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, 0xF4]);
+                data.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80]);
+            }
+            for slice in 0..slices {
+                let header = if keyframe { 0x65 } else { 0x41 };
+                let first_mb = if slice == 0 { 0x88 } else { 0x40 };
+                data.extend_from_slice(&[0, 0, 1, header, first_mb, picture as u8 | 0x80]);
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn slices_of_one_picture_share_a_timestamp() {
+        for slices in [1, 4] {
+            let data = h264_stream(6, slices, 3);
+            let info = parse_annexb_nals(&data).unwrap();
+            let chunks = group_nals(&data, &info.nals, 1 << 20);
+            let pts: Vec<_> = chunks.iter().map(|c| c.pts).collect();
+            assert_eq!(pts, vec![Some(0), Some(3)], "{slices} slices");
+            for chunk in &chunks {
+                assert_eq!(chunk.data[4], 0x67, "chunk must begin with its SPS");
+                assert!(starts_with_keyframe(&chunk.data, "h264"));
+            }
+            assert!(chunks_cover(&data, &chunks));
+        }
+    }
+
+    #[test]
+    fn cra_pictures_count_as_h265_keyframes() {
+        let cra = [0, 0, 0, 1, 21 << 1, 0x01, 0x80, 0x11];
+        let trailing = [0, 0, 0, 1, 1 << 1, 0x01, 0x80, 0x11];
+        assert!(starts_with_keyframe(&cra, "hevc"));
+        assert!(!starts_with_keyframe(&trailing, "h265"));
+    }
+
+    #[test]
+    fn arbitrary_binary_is_kept_whole() {
+        let mut data = vec![0xAB; 5000];
+        for offset in [1000, 2000, 3000] {
+            data[offset..offset + 4].copy_from_slice(&[0, 0, 1, 0x67]);
+        }
+        let tracks = chunk_media_tracks(&mut data.as_slice(), 512).unwrap();
+        assert_eq!(tracks[0].playback.codec, "raw");
+        assert!(chunks_cover(&data, &tracks[0].chunks));
+    }
+
+    #[test]
+    fn empty_input_and_zero_chunk_size_are_errors() {
+        assert!(chunk_media_tracks(&mut [].as_slice(), 512).is_err());
+        assert!(chunk_media_tracks(&mut [1u8, 2, 3].as_slice(), 0).is_err());
+    }
+
+    #[test]
+    fn malformed_sps_does_not_panic() {
+        for fill in [0x00u8, 0xFF, 0x55, 0x01] {
+            for profile in [66u8, 100] {
+                let mut sps = vec![fill; 64];
+                sps[..4].copy_from_slice(&[0x67, profile, 0, 30]);
+                parse_h264_sps_dimensions(&sps);
+                parse_h264_sps_timing(&sps);
+            }
+        }
+        assert!(BitReader::new(&[0; 16]).read_ue().is_none());
+    }
+
+    #[test]
+    fn length_prefixed_conversion_rejects_truncation() {
+        assert_eq!(
+            length_prefixed_to_annexb(&[0, 0, 0, 3, 7, 8, 0]).unwrap(),
+            vec![0, 0, 0, 1, 7, 8]
+        );
+        assert!(length_prefixed_to_annexb(&[0, 0, 0, 9, 7]).is_none());
     }
 }

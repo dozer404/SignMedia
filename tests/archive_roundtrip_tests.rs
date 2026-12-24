@@ -69,3 +69,31 @@ fn test_archive_tampered_hash_rejection() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_archive_v1_number_arrays_still_readable() -> Result<()> {
+    let pkg = ArchivalPackage::new(b"media", "media.mp4", b"store")?;
+    let mut json = serde_json::to_value(&pkg)?;
+    json["inventory"]["format_version"] = "smed-archive-v1".into();
+    json["playable_media_bytes"] = serde_json::json!(b"media");
+    json["manifest_store_bytes"] = serde_json::json!(b"store");
+
+    let dir = tempdir()?;
+    let path = dir.path().join("v1.smed");
+    std::fs::write(&path, serde_json::to_vec(&json)?)?;
+    let unpacked = ArchivalPackage::unpack_from_file(&path)?;
+    assert_eq!(unpacked.playable_media_bytes, b"media");
+    assert_eq!(unpacked.manifest_store_bytes, b"store");
+    Ok(())
+}
+
+#[test]
+fn test_archive_overhead_stays_small() -> Result<()> {
+    let media = vec![0xFFu8; 300_000];
+    let pkg = ArchivalPackage::new(&media, "media.mp4", b"store")?;
+    let dir = tempdir()?;
+    let path = dir.path().join("a.smed");
+    pkg.pack_to_file(&path)?;
+    assert!(std::fs::metadata(&path)?.len() < 410_000);
+    Ok(())
+}

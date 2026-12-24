@@ -19,6 +19,11 @@ pub enum TsaRequirementMode {
 
 use base64::{engine::general_purpose, Engine as _};
 
+/// Checks only that the token's stated imprint matches the data.
+///
+/// This does not parse `raw_token_b64` or check the TSA's CMS signature and
+/// certificate, so the token fields are unauthenticated and the stated time is not
+/// proven. Do not present the result as a trusted timestamp.
 pub fn verify_timestamp_imprint(
     token: &Rfc3161TimestampToken,
     expected_data: &[u8],
@@ -42,6 +47,8 @@ pub fn verify_timestamp_imprint(
     Ok(true)
 }
 
+/// Applies the required/optional policy to [`verify_timestamp_imprint`], with the
+/// same limits: `true` is not proof of time until TSA signatures are validated.
 pub fn validate_timestamp_evidence(
     token: Option<&Rfc3161TimestampToken>,
     expected_data: &[u8],

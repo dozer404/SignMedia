@@ -48,5 +48,12 @@ fn test_chunk_lineage_assertion_roundtrip() -> anyhow::Result<()> {
     };
     assert!(!verify_chunk_lineage_assertion(&empty_proofs_assertion)?);
 
+    // A proof for only part of the range
+    let partial_assertion = ChunkLineageAssertion {
+        end_chunk_index: 2,
+        ..assertion
+    };
+    assert!(!verify_chunk_lineage_assertion(&partial_assertion)?);
+
     Ok(())
 }

@@ -3,14 +3,16 @@ use c2pa::{Builder, Ingredient};
 use serde_json::json;
 use crate::models::{DerivativeWorkDescriptor, OriginalWorkDescriptor};
 
+fn builder_with_title(title: &str) -> Result<Builder> {
+    let definition = json!({
+        "claim_generator": "SignMedia/0.1.0",
+        "title": title
+    });
+    Ok(Builder::from_json(&definition.to_string())?)
+}
+
 pub fn build_c2pa_manifest_for_owd(owd: &OriginalWorkDescriptor) -> Result<Builder> {
-    let mut builder = Builder::from_json(&format!(
-        r#"{{
-            "claim_generator": "SignMedia/0.1.0",
-            "title": "{}"
-        }}"#,
-        owd.title
-    ))?;
+    let mut builder = builder_with_title(&owd.title)?;
 
     let author_name = owd
         .authors
@@ -39,13 +41,7 @@ pub fn build_c2pa_manifest_for_dwd(
     dwd: &DerivativeWorkDescriptor,
     parent_ingredient_json: Option<&str>,
 ) -> Result<Builder> {
-    let mut builder = Builder::from_json(&format!(
-        r#"{{
-            "claim_generator": "SignMedia/0.1.0",
-            "title": "{}"
-        }}"#,
-        dwd.original_owd.title
-    ))?;
+    let mut builder = builder_with_title(&dwd.original_owd.title)?;
 
     if let Some(ing_json) = parent_ingredient_json {
         let ingredient = Ingredient::from_json(ing_json)?;
