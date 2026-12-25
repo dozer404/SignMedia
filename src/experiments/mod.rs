@@ -1,3 +1,4 @@
-pub mod pq;
+//! Research profiles. Nothing here affects the result of a normal verification.
 
-pub use pq::*;
+#[cfg(feature = "experimental-pq")]
+pub mod pq;

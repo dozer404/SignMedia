@@ -10,11 +10,13 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.97"
+  C2PATOOL_VERSION: "0.29.1"
 
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -23,8 +25,69 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: test-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
+      - name: Install ffmpeg and a software PKCS#11 token
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg openssl softhsm2 opensc
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+      - name: Test the experimental features
+        run: >
+          cargo test --locked --features pkcs11,experimental-pq
+          --test capture_attestation_tests --test pq_receipt_tests
+      - name: Check the browser build
+        run: cargo check --locked --lib --target wasm32-unknown-unknown
+
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            tools
+          key: conformance-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.C2PATOOL_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Test
-        run: cargo test --locked
+      - name: Install the other validators
+        run: |
+          # The tool must have the same version as the library in Cargo.lock.
+          bindgen=$(cargo metadata --locked --format-version 1 |
+            jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+          cargo install --locked --root tools c2patool --version "$C2PATOOL_VERSION"
+          cargo install --locked --root tools wasm-bindgen-cli --version "$bindgen"
+          npm ci --ignore-scripts --prefix tests/conformance/js
+      - name: Build
+        run: |
+          cargo build --locked
+          cargo rustc --locked --lib --crate-type cdylib --target wasm32-unknown-unknown
+          tools/bin/wasm-bindgen --target nodejs --out-dir target/wasm-node \
+            target/wasm32-unknown-unknown/debug/signmedia.wasm
+      - name: Compare with other validators
+        run: >
+          python3 tests/conformance/run.py --c2patool "$PWD/tools/bin/c2patool"
+          --wasm target/wasm-node
+      - name: Show the matrix
+        if: always()
+        run: cat target/conformance/matrix.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conformance-matrix
+          path: target/conformance/

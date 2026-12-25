@@ -1,62 +1,169 @@
-use signmedia::crypto::{MerkleTreeV2, verify_proof_v2};
-use signmedia::models::{MerkleProof, ProofStep};
+//! The packet tree against vectors that `tests/conformance/reference.py` made.
 
-#[test]
-fn test_merkle_v2_domain_separation_and_validation() {
-    let chunks: Vec<&[u8]> = vec![b"chunk1", b"chunk2", b"chunk3"];
-    let tree = MerkleTreeV2::new(0, &chunks);
-    let root = tree.root();
+use serde::Deserialize;
+use signmedia::lineage::merkle::*;
 
-    assert_ne!(root, [0u8; 32]);
+#[derive(Deserialize)]
+struct Vectors {
+    cases: Vec<Case>,
+}
 
-    let invalid_proof = MerkleProof {
-        chunk_index: 0,
-        hash: "invalid_hex".to_string(),
-        path: vec![],
-        chunk_size: 6,
-        pts: None,
+#[derive(Deserialize)]
+struct Case {
+    name: String,
+    track_id: u32,
+    codec: String,
+    timebase: (u32, u32),
+    packets: Vec<VectorPacket>,
+    context: String,
+    leaves: Vec<String>,
+    root: String,
+    proofs: Vec<VectorProof>,
+}
+
+#[derive(Deserialize)]
+struct VectorPacket {
+    pts: Option<i64>,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct VectorProof {
+    first: u64,
+    count: u64,
+    hashes: Vec<String>,
+}
+
+fn hash(text: &str) -> [u8; 32] {
+    signmedia::crypto::decode_hash(text).unwrap()
+}
+
+fn cases() -> Vec<(Case, TrackContext, Vec<Packet>)> {
+    let vectors: Vectors =
+        serde_json::from_str(include_str!("fixtures/merkle/vectors-v1.json")).unwrap();
+    let build = |case: Case| {
+        let context = TrackContext {
+            track_id: case.track_id,
+            codec: case.codec.clone(),
+            timebase: case.timebase,
+        };
+        let packets = case.packets.iter();
+        let packets = packets
+            .map(|p| Packet { pts: p.pts, size: p.size, sha256: hash(&p.sha256) })
+            .collect();
+        (case, context, packets)
     };
-    assert!(!verify_proof_v2(root, &invalid_proof, 0, 3, b"chunk1"));
-
-    let oversized_path_proof = MerkleProof {
-        chunk_index: 0,
-        hash: hex::encode([1u8; 32]),
-        path: vec![
-            ProofStep {
-                is_left: false,
-                hash: hex::encode([2u8; 32]),
-            };
-            65
-        ],
-        chunk_size: 6,
-        pts: None,
-    };
-    assert!(!verify_proof_v2(root, &oversized_path_proof, 0, 3, b"chunk1"));
+    vectors.cases.into_iter().map(build).collect()
 }
 
 #[test]
-fn test_merkle_v2_empty_tree() {
-    let chunks: Vec<&[u8]> = vec![];
-    let tree = MerkleTreeV2::new(0, &chunks);
-    let root = tree.root();
-    assert_ne!(root, [0u8; 32]);
-}
-
-#[test]
-fn test_merkle_v2_proofs_for_all_shapes() {
-    for count in 1..=9usize {
-        let data: Vec<Vec<u8>> = (0..count).map(|i| vec![i as u8; 4]).collect();
-        let chunks: Vec<&[u8]> = data.iter().map(Vec::as_slice).collect();
-        let tree = MerkleTreeV2::new(7, &chunks);
-        for (i, chunk) in chunks.iter().enumerate() {
-            let proof = tree.generate_proof(i, None);
-            let leaves = count as u64;
-            assert!(verify_proof_v2(tree.root(), &proof, 7, leaves, chunk));
-            assert!(!verify_proof_v2(tree.root(), &proof, 8, leaves, chunk));
-            assert!(!verify_proof_v2(tree.root(), &proof, 7, leaves, b"other"));
-            let mut moved = proof.clone();
-            moved.chunk_index += 1;
-            assert!(!verify_proof_v2(tree.root(), &moved, 7, leaves + 1, chunk));
+fn published_vectors_are_reproduced() {
+    for (case, context, packets) in cases() {
+        let own = leaves(&context, 0, &packets);
+        assert_eq!(hex::encode(context.hash()), case.context, "{}", case.name);
+        assert_eq!(own.iter().map(hex::encode).collect::<Vec<_>>(), case.leaves);
+        assert_eq!(hex::encode(root(&context, &own)), case.root, "{}", case.name);
+        for proof in &case.proofs {
+            let range = proof.first..proof.first + proof.count;
+            let made = prove(&own, range.clone()).unwrap();
+            assert_eq!(made.iter().map(hex::encode).collect::<Vec<_>>(), proof.hashes);
+            let part = &own[range.start as usize..range.end as usize];
+            let found =
+                root_from_range(&context, own.len() as u64, proof.first, part, &made).unwrap();
+            assert_eq!(hex::encode(found), case.root);
         }
     }
+}
+
+fn sample(count: usize) -> (TrackContext, Vec<Packet>) {
+    let context = TrackContext { track_id: 3, codec: "h264".into(), timebase: (1, 90000) };
+    let packets = (0..count)
+        .map(|i| Packet { pts: Some(i as i64 * 3000), size: 10, sha256: [i as u8; 32] })
+        .collect();
+    (context, packets)
+}
+
+#[test]
+fn proofs_work_for_every_range_and_narrow_exactly() {
+    for count in 1..=17usize {
+        let (context, packets) = sample(count);
+        let all = leaves(&context, 0, &packets);
+        let expected = root(&context, &all);
+        let n = count as u64;
+        for a in 0..n {
+            for b in a + 1..=n {
+                let proof = prove(&all, a..b).unwrap();
+                let part = &all[a as usize..b as usize];
+                assert_eq!(root_from_range(&context, n, a, part, &proof).unwrap(), expected);
+                // A clip of the clip gets the same proof as one made from the original.
+                let narrowed = narrow(n, a..b, part, &proof, a..a + 1).unwrap();
+                assert_eq!(narrowed, prove(&all, a..a + 1).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn everything_in_a_leaf_and_the_shape_of_the_tree_matter() {
+    let (context, packets) = sample(11);
+    let all = leaves(&context, 0, &packets);
+    let expected = root(&context, &all);
+    let proof = prove(&all, 4..7).unwrap();
+    let check = |context: &TrackContext, count, first, packets: &[Packet], proof: &[[u8; 32]]| {
+        root_from_range(context, count, first, &leaves(context, first, packets), proof)
+            .is_ok_and(|found| found == expected)
+    };
+    let part = &packets[4..7];
+    assert!(check(&context, 11, 4, part, &proof));
+    assert!(!check(&context, 11, 3, part, &proof), "index");
+    assert!(!check(&context, 12, 4, part, &proof), "count");
+    assert!(!check(&context, u64::MAX, 4, part, &proof), "huge count");
+    assert!(!check(&context, 11, u64::MAX, part, &proof), "overflow");
+    assert!(!check(&context, 11, 4, &part[..2], &proof), "missing packet");
+    assert!(!check(&context, 11, 4, &[], &proof), "no packets");
+    let changes: [fn(&mut Packet); 4] = [
+        |p| p.pts = Some(1),
+        |p| p.pts = None,
+        |p| p.size += 1,
+        |p| p.sha256[31] ^= 1,
+    ];
+    for change in changes {
+        let mut changed = part.to_vec();
+        change(&mut changed[1]);
+        assert!(!check(&context, 11, 4, &changed, &proof));
+    }
+    let mut swapped = part.to_vec();
+    swapped.swap(0, 1);
+    assert!(!check(&context, 11, 4, &swapped, &proof), "order");
+    for other in [
+        TrackContext { track_id: 4, ..context.clone() },
+        TrackContext { codec: "hevc".into(), ..context.clone() },
+        TrackContext { timebase: (1, 90001), ..context.clone() },
+    ] {
+        assert!(!check(&other, 11, 4, part, &proof), "{other:?}");
+    }
+    let mut longer = proof.clone();
+    longer.push([0; 32]);
+    assert!(!check(&context, 11, 4, part, &longer), "extra sibling");
+    assert!(!check(&context, 11, 4, part, &proof[1..]), "missing sibling");
+    let mut reversed = proof.clone();
+    reversed.reverse();
+    assert!(!check(&context, 11, 4, part, &reversed), "sibling order");
+    assert!(!check(&context, 11, 4, part, &vec![[0; 32]; 1000]), "long proof");
+}
+
+#[test]
+fn ambiguities_of_the_legacy_tree_are_gone() {
+    let (context, mut packets) = sample(3);
+    let three = root(&context, &leaves(&context, 0, &packets));
+    // Repeating the last packet gives another commitment.
+    packets.push(packets[2].clone());
+    assert_ne!(three, root(&context, &leaves(&context, 0, &packets)));
+    // Two inner nodes cannot be passed off as two leaves.
+    let all = leaves(&context, 0, &packets);
+    let inner = [prove(&all, 2..4).unwrap()[0], prove(&all, 0..2).unwrap()[0]];
+    assert_ne!(root(&context, &all), root(&context, &inner));
+    // An empty track has a real commitment, not zeros.
+    assert_ne!(root(&context, &[]), [0; 32]);
 }

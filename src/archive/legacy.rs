@@ -1,3 +1,6 @@
+//! Reader for the JSON archives (`smed-archive-v1` and `v2`) that older versions wrote.
+//! New archives are BagIt bags, see [`super::bag`].
+
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;

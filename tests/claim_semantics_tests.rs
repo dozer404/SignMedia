@@ -1,91 +1,125 @@
+//! Statements about people, and how much each is worth.
+
+mod common;
+
+use chrono::{Duration, Utc};
+use common::Bench;
+use signmedia::c2pa_backend::{sign_file, verify_file, Declared, Origin};
 use signmedia::crypto::{compute_authorship_fingerprint, compute_authorship_fingerprint_v2};
 use signmedia::models::AuthorMetadata;
-use signmedia::provenance::{
-    ActorRef, AuthorshipClaim, CaptureClaim, EditClaim, PublicationClaim,
-};
-use chrono::Utc;
+use signmedia::provenance::claims::{Assurance, ClaimKind};
+use signmedia::provenance::types::*;
+use signmedia::trust::credentials::{DevCa, LeafUse};
 
-#[test]
-fn test_typed_claims_semantics() {
-    let actor = ActorRef {
-        key_id: "key_123".to_string(),
-        display_name: Some("Alice".to_string()),
-        role: "author".to_string(),
-    };
+fn everyone() -> Declared {
+    Declared {
+        author: Some("Ana Author".into()),
+        editor: Some("Ed Editor".into()),
+        publisher: Some("Pub Lisher".into()),
+        captured_by: Some("Cam Operator".into()),
+        captured_at: Some("2026-05-01T12:00:00Z".into()),
+        device: Some("Camera X".into()),
+    }
+}
 
-    let capture = CaptureClaim {
-        actor: actor.clone(),
-        captured_at: Utc::now(),
-        device_info: Some("Camera X".to_string()),
-    };
-
-    let authorship = AuthorshipClaim {
-        author: actor.clone(),
-        statement: Some("Original creation".to_string()),
-    };
-
-    let edit = EditClaim {
-        editor: actor.clone(),
-        edit_action: "clip".to_string(),
-    };
-
-    let publication = PublicationClaim {
-        publisher: actor,
-        publication_url: Some("https://example.com/asset".to_string()),
-    };
-
-    assert_eq!(capture.actor.key_id, "key_123");
-    assert_eq!(authorship.author.role, "author");
-    assert_eq!(edit.edit_action, "clip");
-    assert_eq!(
-        publication.publication_url.as_deref(),
-        Some("https://example.com/asset")
-    );
+fn find(report: &ValidationReport, kind: ClaimKind) -> Vec<(String, Assurance)> {
+    let claims = report.claims.iter().filter(|claim| claim.kind == kind);
+    claims
+        .map(|claim| (claim.actor.display_name.clone().unwrap_or_default(), claim.assurance))
+        .collect()
 }
 
 #[test]
-fn test_fingerprint_v2_field_boundaries() {
-    let author_a = vec![
-        AuthorMetadata {
-            author_id: "a".to_string(),
-            name: "bc".to_string(),
-            role: "author".to_string(),
-        },
-    ];
-    let author_b = vec![
-        AuthorMetadata {
-            author_id: "ab".to_string(),
-            name: "c".to_string(),
-            role: "author".to_string(),
-        },
-    ];
+fn four_roles_stay_apart_and_a_trusted_signer_does_not_make_them_true() {
+    let bench = Bench::new();
+    let output = bench.path("out.jpg");
+    let mut options = bench.options();
+    options.declared = everyone();
+    sign_file(&bench.image("in.jpg"), &output, Origin::Import, options).unwrap();
+    let mut report = verify_file(&output, &bench.trust(), Utc::now()).unwrap();
+    assert_eq!(report.outcome, Outcome::Valid, "{report:#?}");
+    assert_eq!(report.signer_trust, TrustStatus::Trusted);
+    let declared = Assurance::SignerDeclared;
+    assert_eq!(find(&report, ClaimKind::Authorship), [("Ana Author".into(), declared)]);
+    assert_eq!(find(&report, ClaimKind::Edit), [("Ed Editor".into(), declared)]);
+    assert_eq!(find(&report, ClaimKind::Publication), [("Pub Lisher".into(), declared)]);
+    let capture = find(&report, ClaimKind::Capture);
+    assert_eq!(capture, [("Cam Operator".into(), Assurance::Unsupported)]);
+    // The stated capture time is a detail of the claim, not a time of the file.
+    assert_eq!(report.times.claimed, None);
 
-    // Legacy fingerprint has collision between "a" + "bc" and "ab" + "c"
-    assert_eq!(
-        compute_authorship_fingerprint(&author_a),
-        compute_authorship_fingerprint(&author_b)
-    );
+    report.redact();
+    let text = serde_json::to_string(&report).unwrap();
+    for name in ["Ana Author", "Ed Editor", "Pub Lisher", "Cam Operator", "Test Newsroom"] {
+        assert!(!text.contains(name), "{name} is still in the report");
+    }
+}
 
-    // v2 fingerprint differentiates field boundaries
-    assert_ne!(
-        compute_authorship_fingerprint_v2(&author_a),
-        compute_authorship_fingerprint_v2(&author_b)
-    );
+#[test]
+fn changing_a_signed_name_is_detected() {
+    let bench = Bench::new();
+    let output = bench.path("out.jpg");
+    let mut options = bench.options();
+    options.declared = everyone();
+    sign_file(&bench.image("in.jpg"), &output, Origin::Import, options).unwrap();
+    let mut bytes = std::fs::read(&output).unwrap();
+    let at = bytes.windows(10).position(|w| w == b"Ana Author").unwrap();
+    bytes[at] = b'I';
+    std::fs::write(&output, bytes).unwrap();
+    let report = verify_file(&output, &bench.trust(), Utc::now()).unwrap();
+    assert_eq!(report.outcome, Outcome::Invalid);
+    assert_eq!(report.content_integrity, IntegrityStatus::Invalid);
+}
 
-    // Test delimiter collision in name/role fields (R10)
-    let author_delim1 = vec![AuthorMetadata {
-        author_id: "key_1".to_string(),
-        name: "a\x1fb".to_string(),
-        role: "c".to_string(),
-    }];
-    let author_delim2 = vec![AuthorMetadata {
-        author_id: "key_1".to_string(),
-        name: "a".to_string(),
-        role: "b\x1fc".to_string(),
-    }];
+#[test]
+fn a_person_can_sign_for_themselves() {
+    let bench = Bench::new();
+    let people = DevCa::generate("People Root").unwrap();
+    let ana = people.credential("Ana", LeafUse::C2paSigner, Duration::days(3)).unwrap();
+    let output = bench.path("out.jpg");
+    let mut options = bench.options();
+    options.declared.author = Some("Ana Author".into());
+    options.identity = Some((&ana, vec!["cawg.creator".into()]));
+    sign_file(&bench.image("in.jpg"), &output, Origin::Import, options).unwrap();
 
-    assert_ne!(
-        compute_authorship_fingerprint_v2(&author_delim1),
-        compute_authorship_fingerprint_v2(&author_delim2)
-    );
+    let mut trust = bench.trust();
+    let report = verify_file(&output, &trust, Utc::now()).unwrap();
+    assert_eq!(report.outcome, Outcome::Valid, "{report:#?}");
+    let author = |assurance| ("Ana Author".to_string(), assurance);
+    assert_eq!(find(&report, ClaimKind::Authorship)[0], author(Assurance::SignerDeclared));
+    assert_eq!(find(&report, ClaimKind::Authorship)[1].1, Assurance::KeySigned, "{report:#?}");
+
+    trust.loaded.identity_pem = people.cert_pem().unwrap();
+    let report = verify_file(&output, &trust, Utc::now()).unwrap();
+    let claims = find(&report, ClaimKind::Authorship);
+    assert_eq!(claims[1].1, Assurance::TrustedCredential, "{report:#?}");
+    assert_eq!(claims[1].0, "Ana");
+}
+
+#[test]
+fn an_identity_needs_something_to_vouch_for() {
+    let bench = Bench::new();
+    let mut options = bench.options();
+    options.identity = Some((&bench.signer, vec!["cawg.creator".into()]));
+    let result =
+        sign_file(&bench.image("in.jpg"), &bench.path("out.jpg"), Origin::Import, options);
+    assert!(result.is_err());
+}
+
+fn author(id: &str, name: &str, role: &str) -> Vec<AuthorMetadata> {
+    vec![AuthorMetadata {
+        author_id: id.into(),
+        name: name.into(),
+        role: role.into(),
+    }]
+}
+
+#[test]
+fn second_fingerprint_version_has_field_boundaries() {
+    let (a, b) = (author("a", "bc", "author"), author("ab", "c", "author"));
+    // The legacy fingerprint joins the fields, so these collide.
+    assert_eq!(compute_authorship_fingerprint(&a), compute_authorship_fingerprint(&b));
+    assert_ne!(compute_authorship_fingerprint_v2(&a), compute_authorship_fingerprint_v2(&b));
+    let (a, b) = (author("k", "a\x1fb", "c"), author("k", "a", "b\x1fc"));
+    assert_ne!(compute_authorship_fingerprint_v2(&a), compute_authorship_fingerprint_v2(&b));
 }

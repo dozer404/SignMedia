@@ -1,6 +1,9 @@
 <div align="center">
 
-# SignMedia: Cryptographically Verifiable Media Codec & Provenance Container
+# SignMedia
+
+Sign video and images with standard C2PA Content Credentials, and prove that a clip
+really comes from its source.
 
 <h2>Donations</h2>
 <p>
@@ -12,367 +15,277 @@
 </p>
 </div>
 
+SignMedia signs ordinary MP4, JPEG and PNG files. The result plays everywhere, and any
+[C2PA](https://c2pa.org) tool can check who signed it and whether it was changed.
 
-## Overview
-
-**SignMedia** is a next-generation media container and provenance
-system designed for long-term digital media authenticity.
-It is **not a real-time codec**, but a **digital preservation,
-attribution, and derivative‑tracking format** designed to ensure that:
-
--   Every media file can be cryptographically proven to originate from a
-    specific author.
--   Any clipped or remixed version can still be cryptographically tied
-    to the original.
--   The lineage of edits forms an unbroken, verifiable **chain of
-    signatures**, allowing attribution even for small segments.
--   Existing codecs (H.264/AV1, AAC/Opus, etc.) can operate inside the
-    SignMedia container.
-
-SignMedia provides a **trustable, verifiable, future‑proof format for
-digital evidence, archival footage, research media, journalism assets,
-and long-term cultural preservation**.
-
-------------------------------------------------------------------------
-
-## Core Features
-
-### ✔ Original Work Digital Signatures
-
-Each stored media asset contains an **Original Work Descriptor (OWD)**:
-
--   Title, author identity, creation timestamp
--   Codec and track metadata
--   A Merkle-tree root hash for each track
--   A cryptographic signature (Ed25519 by default)
-
-This signature guarantees the authenticity and integrity of the original
-media.
-
-------------------------------------------------------------------------
-
-### ✔ Derivative/Clip Provenance (Chained Signatures)
-
-Derived works embed a **Derivative Work Descriptor (DWD)**:
-
--   Reference to original work ID
--   Chunk-range mapping (which portions were used)
--   Merkle proofs showing those chunks exist in the original
--   Optional additional creator signature for the editor or clipper
--   New Merkle-root hash for the derived content
-
-This supports a cryptographically traceable edit lineage:
-
-    Original Author → Work A
-                           ↳ Editor 1 → Clip A1
-                                     ↳ Editor 2 → Clip A1.1
-
-Any viewer can validate the full ancestry.
-
-------------------------------------------------------------------------
-
-### ✔ Codec-Agnostic Compression Layer
-
-SignMedia does **not** define new audio/video transforms. The provenance
-system treats media payloads as opaque binary chunks.
-
-| Input | Signed as | Can be clipped |
-| --- | --- | --- |
-| H.264, H.265, AAC, FLAC, Opus (in MP4/MKV/WEBM) | One track per stream | Yes |
-| Bare H.264 or AAC streams | One track | Yes, if the stream carries timing |
-| Bare H.265 streams | One track | No (no timing); sign an MP4/MKV instead |
-| Containers with any other audio/video codec (VP9, AV1, ...) | The whole file, as one opaque track | No |
-| Images and other files | The whole file, as one opaque track | No |
-
-Subtitle, data and cover-art streams are not signed. `sign` prints a warning
-when it leaves one out.
-
-------------------------------------------------------------------------
-
-### ✔ Cryptographic Chunking & Merkle Trees
-
-Every media file is chunked (video at keyframes, audio about every second,
-and at most 1 MB by default), then hashed.
-Hashes become the leaves of a Merkle tree, enabling:
-
--   Segment-level integrity checks
--   Fast attribution for clips (verify only the referenced chunks)
--   Extremely compact proofs stored inside the DWD
-
-This allows clips to remain lightweight while retaining cryptographic
-traceability.
-
-------------------------------------------------------------------------
-
-### ✔ Simple, Modern Container Format
-
-SignMedia introduces a `.smed` container with:
-
--   A binary header
--   Track table
--   Media payload chunks
--   OWD / DWD metadata blocks
--   Signature blocks
--   Optional embedded key/cert bundles
-
-Decoders can extract embedded bitstreams and pipe them to standard
-decoders like FFmpeg. SignMedia handles multi-track alignment and
-frame-accurate (or GOP-accurate) clipping for both video and audio.
-
-------------------------------------------------------------------------
-
-## Architecture
-
-SignMedia is structured into **three layers**:
-
-### 1. Essence Layer (Existing Codecs)
-
-Stores raw compressed bytes: - `VTRACK0`: H.264 bitstream
-- `ATRACK0`: Opus bitstream
-
-These bytes are chunked but not modified.
-
-------------------------------------------------------------------------
-
-### 2. Provenance Layer
-
-Handles hashing, signatures, identity, and mapping.
-
-Key concepts: - **Chunk** --- uniform block of video/audio bytes
-- **Hash** --- SHA-256 or BLAKE3
-- **Merkle Tree** --- one per trac
-- **OWD** --- Original Work Descriptor
-- **DWD** --- Derivative Work Descriptor
-- **Signatures** --- Ed25519
-
-------------------------------------------------------------------------
-
-### 3. Container Layer
-
-Defines: - Header structures
-- Track metadata
-- Embedded manifests
-- Navigation tables
-- Payload alignment
-
-------------------------------------------------------------------------
-
-## CLI tool
+On top of that, SignMedia adds the one thing C2PA has no way to express: a clip carries
+proof that **every audio and video packet in it is an exact copy** from the source, even
+through clips of clips, and without needing the source file. This proof is an extra
+statement inside the normal C2PA data, so other tools simply skip it.
 
 ```
-Usage: signmedia <COMMAND>
-
-Commands:
-  gen-key          Generate a new Ed25519 keypair
-  sign             Sign one or more media files and create a .smed container
-  clip             Create a clip from a .smed file
-  extract          Extract tracks from a .smed file into a container (MP4/MKV/WEBM)
-  verify-smed      Show information and verify cryptographic integrity of a .smed file
-  verify-metadata  Verify that an extracted media file is the signed content it claims to be
-  c2pa-sign        Sign a file and embed C2PA Content Credentials
-  c2pa-verify      Verify C2PA Content Credentials in a file
-  inspect          Inspect C2PA manifest store and metadata
-  archive-pack     Pack playable media and C2PA manifest store into an archival package (.smed)
-  archive-unpack   Unpack an archival package (.smed)
-  archive-verify   Verify inventory integrity of an archival package (.smed)
-  help             Print this message or the help of the given subcommand(s)
-
-Options:
-  -h, --help  Print help
+interview.mp4            signed by the newsroom
+  └─ clip.mp4            signed by the editor, packets proven to come from interview.mp4
+       └─ short.mp4      signed by someone else, packets proven to come from both
 ```
 
-### Build
+Contents: [Install](#install) · [Try it](#try-it-in-five-minutes) ·
+[Everyday tasks](#everyday-tasks) · [Results](#what-a-result-means) ·
+[Real use](#using-it-for-real) · [Use as a library](#use-it-in-your-own-program) ·
+[Old .smed files](#old-smed-files) · [Roadmap](#roadmap) · [Documents](#documents)
 
-You need [Rust](https://rustup.rs) and [ffmpeg](https://ffmpeg.org) (`ffmpeg`
-and `ffprobe` on your `PATH`). Version 6.1 or newer is recommended: older
-versions cannot restore B-frame display times when extracting H.264.
+## Install
+
+You need [Rust](https://rustup.rs) 1.96 or newer, a C compiler with Perl (to build
+OpenSSL), and [ffmpeg](https://ffmpeg.org) 6.1 or newer on your `PATH`.
 
 ```bash
 cargo build --release
 export PATH="$PWD/target/release:$PATH"
 ```
 
-### Set up keys
-
-SMED signing and clipping need two signatures: yours, and one from a Trusted
-Third Party (TTP). To try it out you can play both roles:
+## Try it in five minutes
 
 ```bash
-signmedia gen-key --private author.priv
-signmedia gen-key --private ttp.priv --public ttp.pub
+# A test certificate for yourself, and a trust file that accepts it
+signmedia dev-credentials --output-dir keys --name "My Newsroom"
 
-cp .env.example .env
-# In .env, set SMED_TTP_PUBLIC_KEY to the contents of ttp.pub
+# Sign a video
+signmedia sign --input interview.mp4 --output signed.mp4 --title "Interview" \
+  --author "Ana" --cert keys/signer.pem --key keys/signer.key
+
+# Cut seconds 10 to 25 out of it, without re-encoding
+signmedia clip --input signed.mp4 --output clip.mp4 --start-time 10 --end-time 25 \
+  --editor "Ed" --cert keys/signer.pem --key keys/signer.key
+
+# Check the clip
+signmedia verify --input clip.mp4 --trust keys/trust.json
 ```
 
-`.env` is read from the current directory:
+The last command prints something like this:
 
-| Variable | Needed for | Value |
+```
+clip.mp4: VALID
+  Signed by  My Newsroom (trusted)
+  Media      unchanged since signing
+  Time       no trusted timestamp
+  History    clip.mp4, signed by My Newsroom [c2pa.opened, c2pa.edited]
+  History      Interview, signed by My Newsroom [c2pa.opened]
+  Packets    Every packet comes from 1 source(s)
+  Statement  edited by Ed: according to the signer
+  Status     Certificate: Unknown. The file has no usable OCSP response
+  Note       The history starts from "interview.mp4", which had no Content Credentials
+```
+
+A clip starts at the keyframe at or before the time you ask for, and ends just before
+the keyframe at or after the end. `clip` prints the times it used.
+
+## Everyday tasks
+
+Run `signmedia <command> --help` for all options. `$ID` below stands for
+`--cert keys/signer.pem --key keys/signer.key`.
+
+| Task | Command |
+| --- | --- |
+| Sign a photo | `signmedia sign --input a.jpg --output b.jpg $ID` |
+| Sign an MKV or MOV (packed as MP4 without re-encoding) | `signmedia sign --input a.mkv --output b.mp4 $ID` |
+| Sign the result of another editor, naming its signed source | `signmedia sign --input edited.mp4 --parent signed.mp4 --output out.mp4 $ID` |
+| State that a file is a new work, not an import | add `--new-creation digitalCapture` to `sign` |
+| Name people | `--author`, `--editor`, `--publisher`, `--captured-by` |
+| Prove when it was signed | add `--tsa-url <RFC 3161 server> --tsa-required` |
+| Let the author sign for themselves | `--identity-cert ana.pem --identity-key ana.key --author Ana` |
+| See the raw C2PA data | `signmedia inspect --input clip.mp4` |
+| Get the check result for a program | `signmedia verify --json --input clip.mp4` |
+| Leave people's names out of the result | add `--redact` to `verify` |
+| Keep everything in one file for years | `signmedia archive-pack --media clip.mp4 --attach signed.mp4 --trust keys/trust.json $ID --output clip.tar` |
+| Check an archive, then unpack it | `signmedia archive-verify --input clip.tar`, `signmedia archive-unpack --input clip.tar --output-dir clip` |
+| See if two files look alike | `signmedia fingerprint --input a.mp4 --compare b.mp4` |
+
+`sign` records an **import** unless you say otherwise. SignMedia never claims by itself
+that a file was filmed or created, because it cannot know that.
+
+## What a result means
+
+`verify` answers separate questions separately. A yes to one is not a yes to the others.
+
+| Line | A good result shows | It does not show |
 | --- | --- | --- |
-| `SMED_TTP_PRIVATE_KEY_FILE` | `sign`, `clip` | Path of the TTP private key made by `gen-key` |
-| `SMED_TTP_PRIVATE_KEY` | `sign`, `clip` | The same key as 64 hex characters, instead of a file |
-| `SMED_TTP_PUBLIC_KEY` | Everything | TTP public key in hex. A built-in default is used if unset |
-| `SMED_TTP_NAME` | `sign`, `clip` | Display name for the TTP (optional) |
+| Media | Not one bit of the picture or sound changed since signing | That the content is true |
+| Signed by … (trusted) | The certificate leads to an authority **you** listed | That the signer is honest |
+| Time … (trusted) | The signature existed at that time | When it was filmed |
+| Packets | The clip is an exact copy of parts of its sources | That the clip is fair to its context |
+| Statement … according to the signer | The signer said so | That it is so |
 
-Keep private keys secret and backed up. `gen-key` will not replace an existing
-key file unless you pass `--force`.
+| Exit code | Result | Meaning |
+| --- | --- | --- |
+| 0 | `valid` | All checks passed |
+| 1 | | The check could not be done, for example because the file is missing |
+| 2 | `invalid` | Something was changed or damaged |
+| 3 | `policy-failed` | Intact, but not accepted by your trust configuration |
+| 4 | `absent` | No Content Credentials. This is normal for most files and says nothing bad |
+| 5 | `unsupported` | Not a format that SignMedia can check |
 
-------------------------------------------------------------------------
+Things to know:
 
-## Example Workflow
+- Without `--trust`, a file can be `valid` while the signer is reported as not checked.
+  Anyone can make a certificate with any name.
+- Re-encoding (as most social networks do) removes the credentials. Nothing can prove the
+  copy exact after that. A [fingerprint](docs/fingerprint-evaluation.md) can still hint
+  at the original.
+- MP4 file headers and padding are outside the signature, by C2PA's own rules.
 
-### Create a signed original
+## Using it for real
 
-Inputs may be elementary streams (H.264/H.265/AAC) or containers
-(MP4/MKV/WEBM), which are split into their streams before signing.
+**Certificate.** `dev-credentials` is for testing. For real use, get a certificate for
+C2PA signing from a certificate authority. Tools such as the public C2PA verifier show a
+signer as trusted only if that authority is on the C2PA trust list. The
+[C2PA conformance program](https://c2pa.org/conformance/) explains how to get there.
+Within an organization, your own authority works too, if everyone who verifies lists it.
 
-```bash
-signmedia sign --inputs original.mp4 --key author.priv --output original.smed \
-  --author-name "Waldo" --title "My Work"
-```
+**Private key.** Keep it out of repositories, chats and cloud drives. `signmedia` writes
+keys so that only your account can read them. If a key leaks, see
+[revocation](docs/revocation-policy.md).
 
-### Verify it and show its details
+**Time.** Use a timestamp server you trust. With one, signatures stay useful after the
+certificate expires. Without one, they do not.
 
-```bash
-signmedia verify-smed --input original.smed
-```
+**Trust configuration.** This JSON file says what you accept. Paths are relative to it.
 
-### Create a clip (00:10 to 00:25)
-
-```bash
-signmedia gen-key --private editor.priv
-signmedia clip --input original.smed --key editor.priv --clipper-name "Editor" \
-  --output clip.smed --start-time 10 --end-time 25
-```
-
-The clip starts at the keyframe at or before the start time. `--start` and
-`--end` select by chunk number instead of seconds.
-
-### Extract a playable file
-
-```bash
-signmedia extract --input clip.smed --output clip.mp4
-```
-
-The `.smed` file is verified first, and extraction stops if that fails.
-`--allow-unverified` extracts anyway, without SignMedia metadata. A track that
-was signed as a whole file can only be extracted to its original file type.
-
-### Verify the extracted file
-
-```bash
-signmedia verify-metadata --input clip.mp4
-```
-
-This checks the signatures **and** that the audio and video are the signed
-content, so metadata copied onto another video is rejected. Re-encoding a file
-always breaks the match. Muxing also rewrites the framing of Opus audio in
-MP4 files and in clips; `extract` tells you when a copy cannot be confirmed, and the
-`.smed` file remains the proof.
-
-------------------------------------------------------------------------
-
-## File Format Specification (High-Level)
-
-    +-------------------------------------------------------+
-    | SignMedia Header                                     |
-    +-------------------------------------------------------+
-    | Track Table                                           |
-    +-------------------------------------------------------+
-    | Chunk Table                                           |
-    +-------------------------------------------------------+
-    | Media Payload                                         |
-    +-------------------------------------------------------+
-    | Provenance Section (OWD / DWD)                        |
-    +-------------------------------------------------------+
-    | Signature Blocks                                      |
-    +-------------------------------------------------------+
-
-### OWD Example (CBOR/JSON)
-
-``` json
+```json
 {
-  "version": 1,
-  "work_id": "6abd...91fe",
-  "author_pubkey": "ed25519:8fbb...",
-  "created_utc": "2026-01-01T12:00:00Z",
-  "tracks": [
-    {
-      "id": 0,
-      "type": "video",
-      "codec": "H264",
-      "merkle_root": "abcd..."
-    }
-  ]
+  "name": "Newsroom",
+  "signer_anchors": ["roots/company.pem"],
+  "tsa_anchors": ["roots/tsa.pem"],
+  "require_timestamp": true
 }
 ```
 
-------------------------------------------------------------------------
+| Setting | Meaning |
+| --- | --- |
+| `signer_anchors` | Root certificates that may vouch for signers |
+| `tsa_anchors` | Root certificates that may vouch for timestamp servers |
+| `identity_anchors` | Root certificates that may vouch for people (CAWG identity) |
+| `device_anchors` | `[{"file": "cam.pem", "assurance": "hardware-key"}]`, experimental |
+| `require_timestamp` | Refuse files without a trusted time |
+| `scope` | `private` (default), or `c2pa-trust-list` if the anchors come from there. Shown in reports |
+| `allow_network` | Let `verify` ask certificate authorities about revocation. Off by default |
+| `status_records`, `status_issuers`, `status_policy`, `status_max_age_days` | [Your own revocations](docs/revocation-policy.md) |
+| `legacy_ttp_key`, `legacy_signer_keys` | For old `.smed` files |
 
-## Security Model
+An anchor counts only for the list it is in. A key or certificate found inside a media
+file is never trusted because it is there.
 
-SignMedia defends against:
+## Use it in your own program
 
--   Bitstream tampering, including reordered, removed or added chunks
--   Metadata tampering
--   Clip forgery, including clips that hide a cut inside their claimed range
--   Signed metadata being copied onto different media
--   Long-term archival corruption
+```rust
+use signmedia::c2pa_backend::{clip_file, sign_file, verify_file, Origin, SignOptions};
+use signmedia::lineage::RequestedRange;
+use signmedia::provenance::Outcome;
+use signmedia::trust::{credentials::Credential, policy::TrustConfig};
+use std::path::Path;
 
-It does not:
+fn main() -> anyhow::Result<()> {
+    let me = Credential::from_files(Path::new("keys/signer.pem"), Path::new("keys/signer.key"))?;
+    let (raw, signed, clip) = (Path::new("raw.mp4"), Path::new("signed.mp4"), Path::new("clip.mp4"));
+    sign_file(raw, signed, Origin::Import, SignOptions::new(&me))?;
 
--   Prove that a key belongs to a particular person. Names are self-declared, so
-    compare the key itself with one you got from the author
--   Recognise media whose metadata was stripped, or that was re-encoded
--   Prove when something was made. Creation times come from the signer's clock
+    let range = RequestedRange { start_us: 10_000_000, end_us: 25_000_000 };
+    clip_file(signed, clip, range, SignOptions::new(&me))?;
 
-------------------------------------------------------------------------
+    let trust = TrustConfig::load(Path::new("keys/trust.json"))?;
+    let report = verify_file(clip, &trust, chrono::Utc::now())?;
+    assert_eq!(report.outcome, Outcome::Valid);
+    Ok(())
+}
+```
 
-## Implementation Notes
+This is [`examples/workflow.rs`](examples/workflow.rs). `cargo doc --open` lists everything. To check SignMedia's packet proofs in another
+language, implement [chunk lineage](docs/assertions/chunk-lineage-v1.md). There is a
+schema, test vectors, and a short Python version.
 
--   Written in **Rust** for safety and performance
--   Uses **Ed25519** for signatures
--   Uses **BLAKE3** for Merkle leaves
--   Uses **CBOR** for compact metadata
--   Compatible with FFmpeg for decoding
+The WebAssembly build checks the manifests of old `.smed` files in a browser. For C2PA
+files in a browser, use the C2PA project's own JavaScript library.
 
-------------------------------------------------------------------------
+| Path | Contents |
+| --- | --- |
+| `src/c2pa_backend/` | Sign, clip, convert and verify, on top of the official C2PA SDK |
+| `src/lineage/` | Packet proofs |
+| `src/media.rs` | Reading and cutting with ffmpeg |
+| `src/trust/` | Certificates, trust configuration, status records |
+| `src/provenance/` | The report that every check returns, and the `.smed` rules |
+| `src/archive/`, `src/fingerprint/` | Archives, and finding copies that look alike |
+| `src/capture/`, `src/experiments/`, `src/zk.rs` | Experiments |
+| `tests/` | Start with `cli_workflow_tests.rs`, which runs the commands above |
+
+Run the tests with `cargo test`. They need `ffmpeg` and `openssl`, and no network.
+
+## Old .smed files
+
+Earlier versions wrote their own `.smed` container. That format is **frozen**: SignMedia
+still reads, clips and writes it, but nothing new will be added, and only SignMedia can
+open it. Convert the files you have:
+
+```bash
+signmedia convert --input old.smed --output new.mp4 --cert keys/signer.pem --key keys/signer.key
+```
+
+The new file is a normal C2PA file. The complete old manifest, with its original
+signatures, is kept inside and checked by `verify`. Keep the `.smed` file as well, for
+example with `archive-pack --attach old.smed`.
+
+`.smed` files need a co-signature by a "Trusted Third Party" (TTP), so set its public key
+first. C2PA files do not need this; timestamps and certificates replace it.
+
+| Variable (or line in `.env`) | Needed for |
+| --- | --- |
+| `SMED_TTP_PUBLIC_KEY` | Reading, unless the built-in key is the right one |
+| `SMED_TTP_PRIVATE_KEY_FILE` or `SMED_TTP_PRIVATE_KEY` | Writing `.smed` files |
+| `SMED_TTP_NAME` | Writing, optional |
+
+`verify` also reads `.smed` files. The commands `verify-smed`, `extract` and
+`verify-metadata`, and `sign`/`clip` with a `.smed` output, work as before. Keys for
+them come from `gen-key`. [SPEC.md](SPEC.md) describes the format.
 
 ## Roadmap
 
-### v1.0
+[Implementation status](docs/implementation-status.md) lists every item with its tests.
 
--   Original signing
--   Clip provenance
--   SMED container
--   Rust-based reference decoder
--   CLI tools
+**Done**
 
-### v1.5
+- C2PA signing, clipping, clips of clips, conversion and verification
+- Packet proofs that need no source file
+- Trust configuration, timestamps, revocation, statements about people
+- Archives in a common format, and measured fingerprints
+- The same results from SignMedia and two other C2PA validators, checked in CI
 
--   Streaming verification API
--   Multi-track support (subtitles, metadata, multi-angle video)
--   Optional watermarking layer
+**Experimental**, off by default or not part of any result:
 
-### v2.0
+- [Capture devices that sign](docs/experiments/capture-attestation.md) (tested with a
+  software token, not with a camera)
+- [Post-quantum receipts](docs/experiments/pq-archival.md) for archives
+- `src/zk.rs`, a demonstration of zero-knowledge proofs that has nothing to do with media
 
--   Extended provenance graph (collabs, remixes, overlays)
--   Hardware-backed signature verification (TPM/TEE)
--   Zero-knowledge clip proofs (experimental)
+**Not done**
 
-------------------------------------------------------------------------
+- Formal C2PA conformance. SignMedia is **not certified**. See
+  [what is missing](docs/conformance-readiness.md)
+- WebM and MKV output, which the C2PA SDK cannot sign
+- Subtitle tracks, which are left out of clips (with a note)
+- A public [transparency log](docs/transparency-log-design.md) (design only)
 
-## Why SignMedia Matters
+## Documents
 
-Digital media manipulation is accelerating.
-SignMedia is built to ensure:
+| Document | For |
+| --- | --- |
+| [C2PA profile](docs/c2pa-profile.md) | What SignMedia writes, versions, formats |
+| [Chunk lineage](docs/assertions/chunk-lineage-v1.md), [packet tree](docs/merkle-profile.md) | Implementing the packet proofs |
+| [Revocation](docs/revocation-policy.md) | Stolen keys, withdrawn works, expired certificates |
+| [Archive format](docs/archive-profile.md) | Reading archives without SignMedia |
+| [Fingerprints](docs/fingerprint-evaluation.md) | Error rates and limits |
+| [Capture time](docs/capture-bounds.md) | What can be said about when something was filmed |
+| [Conformance](docs/conformance-readiness.md) | Tests against other tools, steps to certification |
+| [`.smed` specification](SPEC.md) | The old format |
 
--   **Artists get credit.**
--   **Journalism stays verifiable.**
--   **Court evidence remains uncompromised.**
--   **Historical records remain immutable.**
--   **Clips & remixes preserve lineage.**
+## License
 
-It's a codec+container for the authenticity-first era.
-
-------------------------------------------------------------------------
+[Apache 2.0](LICENSE)

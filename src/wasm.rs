@@ -1,8 +1,6 @@
 use crate::container::StreamingVerifier;
 use crate::models::SignedManifest;
-use crate::provenance::{
-    validate_signed_manifest, IntegrityStatus, LineageStatus, ValidationReport,
-};
+use crate::provenance::{validate_signed_manifest, Outcome, ValidationReport};
 use wasm_bindgen::prelude::*;
 
 /// Verifies media chunks against a manifest whose signatures have been checked.
@@ -35,17 +33,25 @@ impl WasmVerifier {
     }
 }
 
+/// Whether a manifest's signatures and lineage are valid. This does not check media,
+/// and does not say whether the signers can be trusted.
 #[wasm_bindgen]
 pub fn verify_original_signature(manifest_json: &str) -> bool {
-    let manifest: SignedManifest = match serde_json::from_str(manifest_json) {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
+    manifest_report(manifest_json).is_some_and(|report| is_valid(&report))
+}
 
-    is_valid(&validate_signed_manifest(&manifest))
+/// The same report as `signmedia verify-smed --json`, for the manifest alone.
+/// Returns `undefined` if the input is not a manifest.
+#[wasm_bindgen]
+pub fn validation_report(manifest_json: &str) -> Option<String> {
+    serde_json::to_string(&manifest_report(manifest_json)?).ok()
+}
+
+fn manifest_report(manifest_json: &str) -> Option<ValidationReport> {
+    let manifest: SignedManifest = serde_json::from_str(manifest_json).ok()?;
+    Some(validate_signed_manifest(&manifest))
 }
 
 fn is_valid(report: &ValidationReport) -> bool {
-    report.content_integrity == IntegrityStatus::Verified
-        && report.lineage_status != LineageStatus::Broken
+    report.outcome == Outcome::Valid
 }

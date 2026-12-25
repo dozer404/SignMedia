@@ -1,0 +1,409 @@
+{
+ "ttp_key": "88b5e06b86405e122ccc7634192758f40e935e1238dc6cd54b4f554f158c564d",
+ "files": {
+  "original-v1": {
+   "version": 1,
+   "sections": [],
+   "signature_input": "4a82f5e824fd099f8df599050fa871ccf5d567972ec17d1ecc3d1f679a389556",
+   "type": "Original",
+   "roots": {
+    "0": "89a7f5daee38157ba12e6f4a7301a98c6d01c03c2f1de81472736b938f38cc21",
+    "1": "5a571f325441693d0cabe41445efe589ae186810369cbe97ccf59e16d4880020"
+   }
+  },
+  "clip-v1": {
+   "version": 1,
+   "sections": [],
+   "signature_input": "02af2228910fbe8ec383acb5f70111dfdd003ccce84681c448644dc3898cf8de",
+   "type": "Derivative",
+   "roots": {
+    "0": "89a7f5daee38157ba12e6f4a7301a98c6d01c03c2f1de81472736b938f38cc21",
+    "1": "5a571f325441693d0cabe41445efe589ae186810369cbe97ccf59e16d4880020"
+   }
+  },
+  "original-v2": {
+   "version": 2,
+   "sections": [
+    [
+     1,
+     2241
+    ],
+    [
+     3,
+     75
+    ],
+    [
+     4,
+     332
+    ],
+    [
+     2,
+     11905
+    ]
+   ],
+   "track_table": [
+    {
+     "track_id": 0,
+     "codec": "h264",
+     "total_chunks": 4,
+     "chunk_size": 1048576,
+     "indexed": 4
+    },
+    {
+     "track_id": 1,
+     "codec": "aac",
+     "total_chunks": 5,
+     "chunk_size": 1048576,
+     "indexed": 5
+    }
+   ],
+   "index": [
+    {
+     "track_id": 0,
+     "chunk_index": 0,
+     "pts": 0,
+     "offset": 0,
+     "size": 1277
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 1,
+     "pts": 10,
+     "offset": 1277,
+     "size": 593
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 2,
+     "pts": 20,
+     "offset": 1870,
+     "size": 609
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 3,
+     "pts": 30,
+     "offset": 2479,
+     "size": 575
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 0,
+     "pts": 0,
+     "offset": 3054,
+     "size": 2177
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 1,
+     "pts": 960000,
+     "offset": 5231,
+     "size": 2034
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 2,
+     "pts": 1920000,
+     "offset": 7265,
+     "size": 2031
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 3,
+     "pts": 2880000,
+     "offset": 9296,
+     "size": 2041
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 4,
+     "pts": 3840000,
+     "offset": 11337,
+     "size": 568
+    }
+   ],
+   "signature_input": "4a82f5e824fd099f8df599050fa871ccf5d567972ec17d1ecc3d1f679a389556",
+   "type": "Original",
+   "roots": {
+    "0": "89a7f5daee38157ba12e6f4a7301a98c6d01c03c2f1de81472736b938f38cc21",
+    "1": "5a571f325441693d0cabe41445efe589ae186810369cbe97ccf59e16d4880020"
+   }
+  },
+  "clip-v2": {
+   "version": 2,
+   "sections": [
+    [
+     1,
+     5223
+    ],
+    [
+     3,
+     75
+    ],
+    [
+     4,
+     260
+    ],
+    [
+     2,
+     8451
+    ]
+   ],
+   "track_table": [
+    {
+     "track_id": 0,
+     "codec": "h264",
+     "total_chunks": 3,
+     "chunk_size": 609,
+     "indexed": 3
+    },
+    {
+     "track_id": 1,
+     "codec": "aac",
+     "total_chunks": 4,
+     "chunk_size": 2041,
+     "indexed": 4
+    }
+   ],
+   "index": [
+    {
+     "track_id": 0,
+     "chunk_index": 1,
+     "pts": 10,
+     "offset": 0,
+     "size": 593
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 2,
+     "pts": 20,
+     "offset": 593,
+     "size": 609
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 3,
+     "pts": 30,
+     "offset": 1202,
+     "size": 575
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 1,
+     "pts": 960000,
+     "offset": 1777,
+     "size": 2034
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 2,
+     "pts": 1920000,
+     "offset": 3811,
+     "size": 2031
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 3,
+     "pts": 2880000,
+     "offset": 5842,
+     "size": 2041
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 4,
+     "pts": 3840000,
+     "offset": 7883,
+     "size": 568
+    }
+   ],
+   "signature_input": "02af2228910fbe8ec383acb5f70111dfdd003ccce84681c448644dc3898cf8de",
+   "type": "Derivative",
+   "roots": {
+    "0": "89a7f5daee38157ba12e6f4a7301a98c6d01c03c2f1de81472736b938f38cc21",
+    "1": "5a571f325441693d0cabe41445efe589ae186810369cbe97ccf59e16d4880020"
+   }
+  },
+  "nested-v2": {
+   "version": 2,
+   "sections": [
+    [
+     1,
+     9173
+    ],
+    [
+     3,
+     75
+    ],
+    [
+     4,
+     116
+    ],
+    [
+     2,
+     4681
+    ]
+   ],
+   "track_table": [
+    {
+     "track_id": 0,
+     "codec": "h264",
+     "total_chunks": 1,
+     "chunk_size": 609,
+     "indexed": 1
+    },
+    {
+     "track_id": 1,
+     "codec": "aac",
+     "total_chunks": 2,
+     "chunk_size": 2041,
+     "indexed": 2
+    }
+   ],
+   "index": [
+    {
+     "track_id": 0,
+     "chunk_index": 2,
+     "pts": 20,
+     "offset": 0,
+     "size": 609
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 2,
+     "pts": 1920000,
+     "offset": 609,
+     "size": 2031
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 3,
+     "pts": 2880000,
+     "offset": 2640,
+     "size": 2041
+    }
+   ],
+   "signature_input": "d31b2879a4aac3b088662ff99d61474b45a989735cdd447fd5968378c26d60a3",
+   "type": "Derivative",
+   "roots": {
+    "0": "89a7f5daee38157ba12e6f4a7301a98c6d01c03c2f1de81472736b938f38cc21",
+    "1": "5a571f325441693d0cabe41445efe589ae186810369cbe97ccf59e16d4880020"
+   }
+  },
+  "unknown-sections-v2": {
+   "version": 2,
+   "sections": [
+    [
+     1,
+     2241
+    ],
+    [
+     900,
+     26
+    ],
+    [
+     3,
+     75
+    ],
+    [
+     4,
+     332
+    ],
+    [
+     2,
+     11905
+    ],
+    [
+     901,
+     0
+    ]
+   ],
+   "track_table": [
+    {
+     "track_id": 0,
+     "codec": "h264",
+     "total_chunks": 4,
+     "chunk_size": 1048576,
+     "indexed": 4
+    },
+    {
+     "track_id": 1,
+     "codec": "aac",
+     "total_chunks": 5,
+     "chunk_size": 1048576,
+     "indexed": 5
+    }
+   ],
+   "index": [
+    {
+     "track_id": 0,
+     "chunk_index": 0,
+     "pts": 0,
+     "offset": 0,
+     "size": 1277
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 1,
+     "pts": 10,
+     "offset": 1277,
+     "size": 593
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 2,
+     "pts": 20,
+     "offset": 1870,
+     "size": 609
+    },
+    {
+     "track_id": 0,
+     "chunk_index": 3,
+     "pts": 30,
+     "offset": 2479,
+     "size": 575
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 0,
+     "pts": 0,
+     "offset": 3054,
+     "size": 2177
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 1,
+     "pts": 960000,
+     "offset": 5231,
+     "size": 2034
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 2,
+     "pts": 1920000,
+     "offset": 7265,
+     "size": 2031
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 3,
+     "pts": 2880000,
+     "offset": 9296,
+     "size": 2041
+    },
+    {
+     "track_id": 1,
+     "chunk_index": 4,
+     "pts": 3840000,
+     "offset": 11337,
+     "size": 568
+    }
+   ],
+   "signature_input": "4a82f5e824fd099f8df599050fa871ccf5d567972ec17d1ecc3d1f679a389556",
+   "type": "Original",
+   "roots": {
+    "0": "89a7f5daee38157ba12e6f4a7301a98c6d01c03c2f1de81472736b938f38cc21",
+    "1": "5a571f325441693d0cabe41445efe589ae186810369cbe97ccf59e16d4880020"
+   }
+  }
+ }
+}

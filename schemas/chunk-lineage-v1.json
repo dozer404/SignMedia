@@ -1,25 +1,96 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "SignMediaChunkLineageV1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "io.github.dozer404.signmedia.chunk-lineage",
+  "description": "Proof that the exact packets of a file come from its C2PA parents. See docs/assertions/chunk-lineage-v1.md.",
   "type": "object",
+  "required": ["version", "packet_hash", "tree", "tracks"],
   "properties": {
-    "parent_work_id": { "type": "string" },
-    "track_id": { "type": "integer" },
-    "start_chunk_index": { "type": "integer" },
-    "end_chunk_index": { "type": "integer" },
-    "merkle_root": { "type": "string" },
-    "proofs": {
+    "version": { "const": 1 },
+    "packet_hash": { "const": "sha-256" },
+    "tree": { "const": "blake3-rfc6962-v1" },
+    "tracks": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "chunk_index": { "type": "integer" },
-          "hash": { "type": "string" },
-          "chunk_size": { "type": "integer" }
-        },
-        "required": ["chunk_index", "hash"]
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/track" }
+    },
+    "sources": {
+      "description": "The C2PA parent first, then its parent, and so on.",
+      "type": "array",
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/source" }
+    },
+    "requested_range": {
+      "description": "What the editor asked for. The cut itself starts at a keyframe.",
+      "type": "object",
+      "required": ["start_us", "end_us"],
+      "properties": {
+        "start_us": { "type": "integer", "minimum": 0 },
+        "end_us": { "type": "integer", "minimum": 0 }
       }
     }
   },
-  "required": ["parent_work_id", "track_id", "start_chunk_index", "end_chunk_index", "merkle_root", "proofs"]
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "track": {
+      "type": "object",
+      "required": ["track_id", "codec", "timebase", "packet_count", "root"],
+      "properties": {
+        "track_id": { "type": "integer", "minimum": 0 },
+        "codec": { "type": "string" },
+        "timebase": {
+          "description": "Numerator and denominator of the timestamp unit, in seconds.",
+          "type": "array",
+          "prefixItems": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "integer", "minimum": 1 }
+          ],
+          "minItems": 2,
+          "items": false
+        },
+        "packet_count": { "type": "integer", "minimum": 0, "maximum": 67108864 },
+        "root": { "$ref": "#/$defs/hash" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["manifest", "tracks"],
+      "properties": {
+        "manifest": {
+          "description": "Label of the C2PA manifest that holds the source's own tracks.",
+          "type": "string"
+        },
+        "tracks": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/source_track" }
+        }
+      }
+    },
+    "source_track": {
+      "type": "object",
+      "required": [
+        "track_id",
+        "source_track_id",
+        "first_packet",
+        "packet_count",
+        "pts_offset",
+        "proof"
+      ],
+      "properties": {
+        "track_id": { "type": "integer", "minimum": 0 },
+        "source_track_id": { "type": "integer", "minimum": 0 },
+        "first_packet": { "type": "integer", "minimum": 0 },
+        "packet_count": { "type": "integer", "minimum": 1 },
+        "pts_offset": {
+          "description": "Added to a timestamp in this file, gives the one in the source.",
+          "type": "integer"
+        },
+        "proof": {
+          "type": "array",
+          "maxItems": 52,
+          "items": { "$ref": "#/$defs/hash" }
+        }
+      }
+    }
+  }
 }

@@ -8,3 +8,7 @@
 *.smed
 .env
 *.der
+# Frozen samples of the legacy format
+!tests/fixtures/legacy/*
+node_modules/
+__pycache__/
